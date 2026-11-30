@@ -11,5 +11,20 @@
   "key.tetraform.snap_zw_270": "Snap W rotation to 270° (left)",
   "key.tetraform.snap_zw_0": "Snap W rotation to 0° (forward)",
   "key.tetraform.snap_zw_90": "Snap W rotation to 90° (right)",
-  "key.tetraform.snap_zw_180": "Snap W rotation to 180° (backward)"
+  "key.tetraform.snap_zw_180": "Snap W rotation to 180° (backward)",
+  "tetraform.configuration.view": "View",
+  "tetraform.configuration.mobFadeDistance": "Creature fade distance (blocks off your slice)",
+  "tetraform.configuration.world": "World",
+  "tetraform.configuration.mobs": "Mobs",
+  "tetraform.configuration.genThreads": "Generation threads (0 = automatic)",
+  "tetraform.configuration.sliceRadius": "Slice radius (columns sent)",
+  "tetraform.configuration.preloadRadius": "Preload radius",
+  "tetraform.configuration.columnSendRate": "Columns sent per tick",
+  "tetraform.configuration.spawnMobs": "Natural mob spawning",
+  "tetraform.configuration.hostileCap": "Hostile mob cap (within 128 blocks in 4D)",
+  "tetraform.configuration.passiveCap": "Passive mob cap (within 128 blocks in 4D)",
+  "tetraform.configuration.passiveGroupScale": "Passive group size multiplier",
+  "tetraform.configuration.creeperDamage": "Creeper damage multiplier",
+  "tetraform.configuration.throttleFarMobs": "Tick far-away mobs less often",
+  "tetraform.configuration.title": "Tetraform settings"
 }

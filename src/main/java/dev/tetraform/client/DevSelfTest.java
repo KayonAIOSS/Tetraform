@@ -333,6 +333,98 @@ public final class DevSelfTest {
                 + " particles " + mc().particleEngine.countParticles());
     }
 
+    private static void logPickup(String when) {
+        serverHere((l, sp) -> {
+            StringBuilder sb = new StringBuilder();
+            for (var e : l.getAllEntities()) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity it && it.distanceToSqr(sp) < 400) {
+                    sb.append(it.getItem()).append(" at ").append(String.format("%.2f %.2f %.2f w %.2f", it.getX(), it.getY(), it.getZ(), dev.tetraform.world.W4.get(it)))
+                            .append(" delay?; ");
+                }
+            }
+            int dirt = sp.getInventory().countItem(net.minecraft.world.item.Items.DIRT), stone = sp.getInventory().countItem(net.minecraft.world.item.Items.STONE),
+                    sand = sp.getInventory().countItem(net.minecraft.world.item.Items.SAND);
+            log(when + ": inventory dirt " + dirt + " stone " + stone + " sand " + sand + " | player vanilla "
+                    + String.format("%.2f %.2f %.2f", sp.getX(), sp.getY(), sp.getZ()) + " W attachment " + dev.tetraform.world.W4.get(sp)
+                    + " pos4 " + dev.tetraform.world.ServerWorld4.state(sp).pos + " | items: " + sb);
+        });
+    }
+
+    /** Picking up block drops and loose items, straight and with the view turned. */
+    private static void buildPickup() {
+        int py = 150;
+        step(0, () -> {
+            if (!mc().player.isAlive()) mc().player.respawn();
+        });
+        step(60, () -> serverHere((l, sp) -> {
+            if (l.dimension() != net.minecraft.world.level.Level.OVERWORLD) {
+                sp.teleport(sp.findRespawnPositionAndUseSpawnBlock(false, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING));
+            }
+        }));
+        step(140, () -> {
+            cmd("gamemode creative");
+            cmd("tp @s ~" + (300 + (int) (System.currentTimeMillis() % 400)) + " " + py + " ~ ~");
+        });
+        step(80, () -> {
+            Vec4 p = ClientState4.pos;
+            x = (int) Math.floor(p.x()); z = (int) Math.floor(p.z()); w = (int) Math.floor(p.w()); y = py;
+            cmd("time set day");
+            cmd("fill " + (x - 6) + " " + (py - 1) + " " + (z - 6) + " " + (w - 6) + " " + (x + 6) + " " + (py - 1) + " " + (z + 6) + " " + (w + 6) + " stone");
+            cmd("fill " + (x - 6) + " " + py + " " + (z - 6) + " " + (w - 6) + " " + (x + 6) + " " + (py + 5) + " " + (z + 6) + " " + (w + 6) + " air");
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 55 0");
+            cmd("gamemode survival");
+            cmd("clear @s");
+        });
+        // mine a dirt block in front
+        step(20, () -> cmd("setblock " + at(1, py - 1, 0) + " dirt"));
+        step(10, () -> {
+            mc().options.keyAttack.setDown(true);
+            net.minecraft.client.KeyMapping.click(mc().options.keyAttack.getKey());
+        });
+        step(25, () -> mc().options.keyAttack.setDown(false));
+        step(5, () -> logPickup("dirt just broken"));
+        step(40, () -> logPickup("dirt 2 s later"));
+        // a loose item dropped right at the player's feet
+        step(5, () -> cmd("summon item " + (x + 0.5) + " " + (py + 0.5) + " " + (z + 1.5) + " " + (w + 0.5) + " {Item:{id:\"minecraft:stone\",count:3}}"));
+        step(40, () -> logPickup("stone at zw 0, 2 s later"));
+        // turned into W: an item one block along +W (in view at zw 90)
+        step(5, () -> cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " 0 30 90"));
+        step(20, () -> cmd("summon item " + (x + 0.5) + " " + (py + 0.5) + " " + (z + 0.5) + " " + (w + 1.5) + " {Item:{id:\"minecraft:sand\",count:2}}"));
+        step(40, () -> logPickup("sand at zw 90, 2 s later"));
+        // turned and walking: the vanilla (on-screen) position drifts from the world position
+        step(5, () -> mc().options.keyUp.setDown(true));
+        step(20, () -> mc().options.keyUp.setDown(false));
+        step(10, () -> {
+            Vec4 p = ClientState4.pos;
+            log("walked to " + p);
+            cmd("summon item " + p.x() + " " + (p.y() + 0.5) + " " + p.z() + " " + (p.w() + 0.6) + " {Item:{id:\"minecraft:stone\",count:5}}");
+        });
+        step(40, () -> logPickup("stone after walking along W at zw 90, 2 s later (want stone 8)"));
+        step(5, () -> ClientState4.setZW(0));
+        step(20, () -> logPickup("after turning back"));
+        // creatures on the slice, 1 layer off and 3 layers off (default fade distance 2)
+        step(10, () -> {
+            cmd("gamemode creative");
+            cmd("kill @e[type=item]");
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 10 0");
+            cmd("summon zombie " + (x + 4.5) + " " + py + " " + (z - 1.5) + " " + (w + 0.5) + " {NoAI:1b,PersistenceRequired:1b}");
+            cmd("summon zombie " + (x + 4.5) + " " + py + " " + (z + 0.5) + " " + (w + 1.5) + " {NoAI:1b,PersistenceRequired:1b}");
+            cmd("summon zombie " + (x + 4.5) + " " + py + " " + (z + 2.5) + " " + (w + 3.5) + " {NoAI:1b,PersistenceRequired:1b}");
+            cmd("time set 18000");
+        });
+        step(60, () -> log("MARK fade"));
+        // the Mods page config screen, with the client section open
+        step(5, () -> {
+            var c = net.neoforged.fml.ModList.get().getModContainerById("tetraform").orElseThrow();
+            mc().setScreenAndShow(new net.neoforged.neoforge.client.gui.ConfigurationScreen(c, null));
+        });
+        step(20, () -> log("MARK config-screen"));
+        step(5, () -> mc().setScreenAndShow(null));
+        step(20, () -> cmd("gamemode creative"));
+        step(20, () -> log("MARK done"));
+        step(40, () -> mc().stop());
+    }
+
     /** Bows, snowballs and tridents through the real mouse input, and block-break particles. */
     private static void buildProjectiles() {
         int py = 150;
@@ -490,6 +582,10 @@ public final class DevSelfTest {
     private static void build() {
         if ("shaders".equals(System.getProperty("tetraform.selftest.mode"))) {
             buildShaders();
+            return;
+        }
+        if ("pickup".equals(System.getProperty("tetraform.selftest.mode"))) {
+            buildPickup();
             return;
         }
         if ("proj".equals(System.getProperty("tetraform.selftest.mode"))) {

@@ -19,6 +19,9 @@ import net.neoforged.neoforge.common.NeoForge;
 @Mod(value = Tetraform.MODID, dist = Dist.CLIENT)
 public final class TetraformClient {
     public TetraformClient(IEventBus modBus, ModContainer container) {
+        // settings: config/tetraform-client.toml, and a Config button for every Tetraform setting on the Mods page
+        container.registerConfig(net.neoforged.fml.config.ModConfig.Type.CLIENT, ClientConfig4.SPEC);
+        container.registerExtensionPoint(net.neoforged.neoforge.client.gui.IConfigScreenFactory.class, net.neoforged.neoforge.client.gui.ConfigurationScreen::new);
         modBus.addListener(Keys4::register);
         modBus.addListener(ClientNet4::register);
         modBus.addListener(CompassProperties4::register);

@@ -201,6 +201,11 @@ world. Using an item in the air works the same way, in your own slice. So it all
   travel along your 4D look direction, hit blocks and creatures in the layers they pass through, and deal vanilla
   damage.
 * **Mining** shows vanilla's crack particles and hit sounds, and a broken block bursts into particles.
+* **Picking up** items, XP orbs and arrows works around your true 4D position (vanilla's reach: one block past your
+  body in x, z and W), whichever way your view is turned.
+* **Creatures near your slice** show see-through: one your slice passes through is drawn normally, one a little off
+  it (measured along the slice's normal, so at any zw angle) fades out with distance, and past the fade distance
+  (2 blocks by default) it is hidden. Items, arrows and boats only show while your slice passes through them.
 * **Elytra:** jump in mid-air to glide, with vanilla's flight physics extended to 4D (glide through W at a zw
   angle). Fireworks boost along your 4D look direction.
 * **Light** is 4D everywhere it matters: monster spawning needs darkness (caves are dark, the surface is dark at
@@ -220,6 +225,12 @@ world. Using an item in the air works the same way, in your own slice. So it all
 * **Cheaper far mobs:** mobs more than 48 blocks from every player tick every 2nd tick, past 96 blocks every
   4th (`throttleFarMobs`), and clients are only sent entities within 128 blocks in 4D (vanilla would send
   everything at your x/z in every W layer).
+## Settings
+
+**Mods → Tetraform → Config** edits every setting in game. *Client settings* (`config/tetraform-client.toml`)
+hold the creature fade distance; *Synced settings* (`config/tetraform-synced.toml`) hold the world and mob
+settings (mob caps, group sizes, creeper damage, generation threads...).
+
 ## Controls
 
 All of these are in **Options → Controls → Key Binds → Tetraform (4D)** and can be rebound to any key or
@@ -264,7 +275,7 @@ the mod jar. You must be logged in to GitHub to download artifacts.
 To build locally:
 
 ```
-./gradlew build            # -> build/libs/tetraform-0.3.6.jar (needs JDK 25)
+./gradlew build            # -> build/libs/tetraform-0.3.7.jar (needs JDK 25)
 ./gradlew test             # 4D math tests
 ./gradlew runClient        # optional: -PautoJoin=host:port
 ./gradlew runServer

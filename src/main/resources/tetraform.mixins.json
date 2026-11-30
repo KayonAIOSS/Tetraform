@@ -42,7 +42,9 @@
     "DebugLookingAtMixin",
     "DebugLightMixin",
     "DebugHeightmapMixin",
-    "DebugBiomeMixin"
+    "DebugBiomeMixin",
+    "RenderStateFade4Mixin",
+    "LivingFade4Mixin"
   ],
   "injectors": {
     "defaultRequire": 1

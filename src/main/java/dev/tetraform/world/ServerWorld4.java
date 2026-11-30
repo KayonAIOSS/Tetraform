@@ -685,6 +685,22 @@ public final class ServerWorld4 {
         }
     }
 
+    /**
+     * Vanilla's "player touches nearby entities" (picking up items, XP orbs and arrows), done around the player's
+     * true 4D position: their vanilla position is their on-screen one, which differs from the world position once
+     * the view is turned into W. Reach is vanilla's: the body inflated by 1 sideways (here x, z and W) and 0.5 up
+     * and down. Vanilla's own touch is switched off in 4D levels ({@code PlayerTouchSliceMixin}).
+     */
+    private void touchEntities(ServerPlayer p) {
+        if (p.isSpectator() || !p.isAlive() || p.getHealth() <= 0) return;
+        Vec4 c = state(p).pos;
+        var box = new net.minecraft.world.phys.AABB(c.x() - 1.3, c.y() - 0.5, c.z() - 1.3, c.x() + 1.3, c.y() + p.getBbHeight() + 0.5, c.z() + 1.3);
+        for (var e : level.getEntities(p, box)) {
+            if (e.isRemoved() || Math.abs(W4.get(e) - c.w()) > 1.3 + Math.max(0, e.getBbWidth() / 2 - 0.3)) continue;
+            e.playerTouch(p);
+        }
+    }
+
     // ------------------------------------------------------------------ open menus
 
     private final Map<UUID, Double> menuSlice = new HashMap<>();
@@ -1161,6 +1177,7 @@ public final class ServerWorld4 {
             Tracker t = trackers.computeIfAbsent(p.getUUID(), u -> new Tracker());
             updateTracker(p, t);
             insideBlocks(p);
+            touchEntities(p);
         }
         runScheduled();
         tickBlockEntities();
