@@ -78,6 +78,7 @@ public final class Interaction4 {
         boolean harvest = !s.requiresCorrectToolForDrops() || player.hasCorrectToolForDrops(s);
         float delta = hardness == 0 ? 1 : speed / hardness / (harvest ? 30f : 100f);
         ClientState4.breakProgress += delta;
+        miningEffects(mc, s);
         if (ClientState4.breakProgress >= 1) {
             send(Net4.ACTION_BREAK, hit.pos(), hit, -1);
             predictBreak(hit.pos());
@@ -86,7 +87,23 @@ public final class Interaction4 {
         }
     }
 
+    private static int hitSoundTicks;
+
+    /** Vanilla's mining feedback: crack particles off the hit face every tick, a hit sound every 4 ticks. */
+    private static void miningEffects(Minecraft mc, BlockState s) {
+        var cell = Pick4.targetCell();
+        if (cell == null || !(mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult bh) || s.isAir()) return;
+        // the targeted render cell answers with the 4D block, so vanilla's own effect code works as is
+        if (mc.level != null) mc.level.addBreakingBlockEffects(cell, bh.getDirection(), hitSoundTicks++ % 4 == 0);
+    }
+
     private static void predictBreak(BlockPos4 p) {
+        // vanilla's break particles, at the cell the block is drawn at
+        BlockState old = ClientState4.LEVEL.getBlock(p);
+        var cell = Pick4.targetCell();
+        var mc = Minecraft.getInstance();
+        if (cell != null && !old.isAir() && mc.level != null) mc.level.addDestroyBlockEffect(cell, old);
+        hitSoundTicks = 0;
         ClientState4.LEVEL.setClient(p, Level4.AIR);
         SliceManager.markBlock(p);
     }

@@ -273,6 +273,209 @@ public final class DevSelfTest {
 
     private static final int[] room4 = new int[4];
 
+    /** Server side: finds the nearest structure of a kind and puts the player in view of it (one layer over if asked). */
+    private static void visitStructure(net.minecraft.server.level.ServerLevel l, net.minecraft.server.level.ServerPlayer sp, String kind, int layer) {
+        var w4 = dev.tetraform.world.ServerWorld4.get(l);
+        if (w4 == null) {
+            log("not in a 4D level: " + l.dimension().identifier());
+            return;
+        }
+        // bastions: search in terrain no earlier run has generated
+        Vec4 from = dev.tetraform.world.ServerWorld4.state(sp).pos;
+        if (kind.startsWith("bastion")) from = from.add(0, 0, 0, 1500 + (System.currentTimeMillis() / 1000 % 50) * 300);
+        String r = w4.generator().structures.locate(from, kind);
+        log("nearest " + kind + ": " + r);
+        if (r == null) return;
+        String plane = r.substring(r.indexOf("(") + 1, r.indexOf(" plane"));
+        String[] f = r.substring(r.indexOf(" at ") + 4, r.indexOf(" (", r.indexOf(" at "))).split(" ");
+        double px = Integer.parseInt(f[0]) + 0.5, py = Integer.parseInt(f[1]), pz = Integer.parseInt(f[2]) + 0.5, pw = Integer.parseInt(f[3]) + 0.5;
+        boolean xz = plane.equals("XZ") || plane.equals("ZX");
+        // look at the plane the structure lies in: x-z planes from zw 0, x-w planes from zw 90 (the slice is x, y, w)
+        var frame = dev.tetraform.math.SliceFrame.zw(xz ? 0 : Math.PI / 2);
+        if (xz) pw += layer; else pz += layer;
+        double back = kind.startsWith("bastion") ? 0 : 28;
+        Vec4 at = xz ? new Vec4(px, py + 22, pz - back, pw) : new Vec4(px, py + 22, pz, pw - back);
+        if (kind.startsWith("bastion")) at = new Vec4(px, py + 8, pz, pw);
+        w4.teleport(sp, at, frame, 0, kind.startsWith("bastion") ? 20 : 35);
+        log("viewing " + kind + " layer +" + layer + " from " + at);
+        if (kind.startsWith("bastion")) {
+            StringBuilder sb = new StringBuilder();
+            for (int d = -3; d <= 4; d++) {
+                int n = 0;
+                for (int a = -45; a <= 45; a++) for (int b = -45; b <= 45; b++) for (int yy = 30; yy < 100; yy++) {
+                    int bx = (int) Math.floor(px) + a, bz = (int) Math.floor(pz) + b, bw = (int) Math.floor(pw), cz = bz;
+                    if (xz) bw += d; else cz = bz + d;
+                    var st = w4.getBlock(new dev.tetraform.math.BlockPos4(bx, yy, xz ? bz : cz, bw));
+                    if (st.getBlock().getDescriptionId().contains("blackstone")) n++;
+                }
+                sb.append(d).append(':').append(n).append(' ');
+            }
+            log("bastion blackstone blocks per layer offset: " + sb);
+        }
+    }
+
+    private static void countProjectiles(String when) {
+        serverHere((l, sp) -> {
+            StringBuilder sb = new StringBuilder();
+            int n = 0;
+            for (var e : l.getAllEntities()) {
+                if (e instanceof net.minecraft.world.entity.projectile.Projectile) {
+                    n++;
+                    if (n <= 4) sb.append(e.getType().toShortString()).append(" at ").append(e.blockPosition()).append(" w ")
+                            .append(String.format("%.2f", dev.tetraform.world.W4.get(e))).append(" v ").append(e.getDeltaMovement()).append("; ");
+                }
+                if (e instanceof net.minecraft.world.entity.monster.zombie.Zombie zb && zb.entityTags().contains("wtarget")) sb.append("W-TARGET zombie hp ").append(zb.getHealth()).append("; ");
+            }
+            log(when + ": server using=" + sp.isUsingItem() + " ticks=" + sp.getTicksUsingItem() + " item=" + sp.getUseItem() + " projectiles " + n + " | " + sb.toString().replaceAll("(zombie hp 20.0; )+", ""));
+        });
+        log(when + " client: projectiles " + java.util.stream.StreamSupport.stream(mc().level.entitiesForRendering().spliterator(), false)
+                .filter(e -> e instanceof net.minecraft.world.entity.projectile.Projectile).count() + " using=" + mc().player.isUsingItem()
+                + " particles " + mc().particleEngine.countParticles());
+    }
+
+    /** Bows, snowballs and tridents through the real mouse input, and block-break particles. */
+    private static void buildProjectiles() {
+        int py = 150;
+        step(0, () -> {
+            if (!mc().player.isAlive()) mc().player.respawn();
+        });
+        step(60, () -> serverHere((l, sp) -> {
+            if (l.dimension() != net.minecraft.world.level.Level.OVERWORLD) {
+                sp.teleport(sp.findRespawnPositionAndUseSpawnBlock(false, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING));
+            }
+        }));
+        step(140, () -> {
+            cmd("gamemode creative");
+            cmd("tp @s ~" + (300 + (int) (System.currentTimeMillis() % 400)) + " " + py + " ~ ~");
+        });
+        step(80, () -> {
+            Vec4 p = ClientState4.pos;
+            x = (int) Math.floor(p.x()); z = (int) Math.floor(p.z()); w = (int) Math.floor(p.w()); y = py;
+            cmd("time set day");
+            cmd("fill " + at(-8, py - 1, -2) + " " + at(30, py - 1, 2) + " stone");
+            cmd("fill " + at(-8, py, -2) + " " + at(30, py + 6, 2) + " air");
+            cmd("gamemode survival");
+            cmd("clear @s");
+            cmd("give @s bow");
+            cmd("give @s arrow 64");
+            cmd("give @s snowball 16");
+            cmd("summon zombie " + (x + 12.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " {NoAI:1b,PersistenceRequired:1b}");
+        });
+        // yaw -90 faces +x
+        step(20, () -> {
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 -2 0");
+            mc().player.getInventory().setSelectedSlot(0);
+        });
+        step(30, () -> {
+            log("held " + mc().player.getMainHandItem() + " target " + ClientState4.target + " hit " + mc().hitResult.getType());
+            mc().options.keyUse.setDown(true);
+            net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey());
+        });
+        step(25, () -> countProjectiles("bow drawn"));
+        step(1, () -> mc().options.keyUse.setDown(false));
+        step(10, () -> countProjectiles("bow released (air)"));
+        step(40, () -> {
+            countProjectiles("arrow 2 s later");
+            log("MARK arrow");
+        });
+        // bow while looking at the floor close by (the 4D crosshair has a block)
+        step(5, () -> mc().player.setXRot(60));
+        step(5, () -> {
+            log("floor target " + ClientState4.target);
+            mc().options.keyUse.setDown(true);
+            net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey());
+        });
+        step(25, () -> countProjectiles("bow drawn at floor"));
+        step(1, () -> mc().options.keyUse.setDown(false));
+        step(10, () -> countProjectiles("bow released (floor)"));
+        // snowball
+        step(10, () -> {
+            mc().player.setXRot(-5);
+            mc().player.getInventory().setSelectedSlot(2);
+        });
+        step(5, () -> {
+            log("held " + mc().player.getMainHandItem());
+            net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey());
+        });
+        step(3, () -> countProjectiles("snowball thrown"));
+        step(20, () -> {
+            countProjectiles("snowball 1 s later");
+            log("MARK snowball");
+        });
+        // turned a quarter into W (zw 90): facing local +z means facing +W. A zombie 12 blocks along +W.
+        step(10, () -> {
+            cmd("kill @e[type=zombie]");
+            cmd("time set 18000");
+            cmd("fill " + (x - 2) + " " + (py - 1) + " " + (z - 1) + " " + (w - 2) + " " + (x + 2) + " " + (py - 1) + " " + (z + 1) + " " + (w + 30) + " stone");
+            cmd("fill " + (x - 2) + " " + py + " " + (z - 1) + " " + (w - 2) + " " + (x + 2) + " " + (py + 5) + " " + (z + 1) + " " + (w + 30) + " air");
+        });
+        step(10, () -> {
+            cmd("kill @e[type=arrow]");
+            cmd("summon zombie " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 12.5) + " {NoAI:1b,PersistenceRequired:1b,Tags:[\"wtarget\"]}");
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " 0 -2 90");
+            mc().player.getInventory().setSelectedSlot(0);
+        });
+        step(30, () -> {
+            log("turned: zw " + Math.round(Math.toDegrees(ClientState4.zw)) + " look " + Interaction4.lookDir(mc().player));
+            mc().options.keyUse.setDown(true);
+            net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey());
+        });
+        step(25, () -> mc().options.keyUse.setDown(false));
+        step(3, () -> countProjectiles("turned: arrow just fired"));
+        step(12, () -> {
+            countProjectiles("turned: arrow 12 ticks later");
+            log("MARK turned-arrow");
+        });
+        step(30, () -> countProjectiles("turned: arrow 2 s later (zombie hit?)"));
+        // a snowball at zw 45 (half way between x-z and x-w)
+        step(5, () -> {
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " 0 -10 45");
+            mc().player.getInventory().setSelectedSlot(2);
+        });
+        step(20, () -> net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey()));
+        step(4, () -> countProjectiles("zw 45: snowball"));
+        step(10, () -> countProjectiles("zw 45: snowball 10 ticks later"));
+        // block break particles: mine a dirt block in survival, back at zw 0
+        step(10, () -> {
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 55 0");
+            mc().player.getInventory().setSelectedSlot(3);
+            cmd("setblock " + at(1, py - 1, 0) + " dirt");
+        });
+        step(10, () -> {
+            log("mine target " + ClientState4.target);
+            mc().options.keyAttack.setDown(true);
+            net.minecraft.client.KeyMapping.click(mc().options.keyAttack.getKey());
+        });
+        step(8, () -> log("MARK mining particles " + mc().particleEngine.countParticles() + " progress " + ClientState4.breakProgress));
+        step(9, () -> {
+            mc().options.keyAttack.setDown(false);
+            log("MARK broken particles " + mc().particleEngine.countParticles() + " block now " + ClientState4.LEVEL.getBlock(new dev.tetraform.math.BlockPos4(x + 1, py - 1, z, w)));
+        });
+        step(20, () -> cmd("gamemode creative"));
+        // stacked villages, then bastions and ruined portals in the Nether (looked up and visited on the server)
+        step(10, () -> cmd("gamemode spectator"));
+        step(10, () -> serverHere((l, sp) -> visitStructure(l, sp, "village", 0)));
+        step(200, () -> log("MARK village-layer"));
+        step(5, () -> serverHere((l, sp) -> visitStructure(l, sp, "village", 1)));
+        step(150, () -> log("MARK village-next-layer"));
+        step(10, () -> serverHere((l, sp) -> {
+            var nether = l.getServer().getLevel(net.minecraft.world.level.Level.NETHER);
+            sp.teleport(new net.minecraft.world.level.portal.TeleportTransition(nether, new net.minecraft.world.phys.Vec3(0.5, 70, 0.5),
+                    net.minecraft.world.phys.Vec3.ZERO, 0, 0, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING));
+        }));
+        step(150, () -> serverHere((l, sp) -> visitStructure(l, sp, "bastion_remnant", 0)));
+        step(200, () -> log("MARK bastion"));
+        step(5, () -> serverHere((l, sp) -> visitStructure(l, sp, "ruined_portal", 0)));
+        step(150, () -> log("MARK nether-ruined-portal"));
+        step(10, () -> serverHere((l, sp) -> {
+            int piglins = 0, chests = 0;
+            for (var e : l.getAllEntities()) if (e instanceof net.minecraft.world.entity.monster.piglin.AbstractPiglin) piglins++;
+            log("bastion area: piglins " + piglins);
+        }));
+        step(20, () -> log("MARK done"));
+        step(40, () -> mc().stop());
+    }
+
     /** Server-thread action on the level the player is in. */
     private static void server2(java.util.function.Consumer<net.minecraft.server.level.ServerLevel> r) {
         serverHere((l, sp) -> r.accept(l));
@@ -287,6 +490,10 @@ public final class DevSelfTest {
     private static void build() {
         if ("shaders".equals(System.getProperty("tetraform.selftest.mode"))) {
             buildShaders();
+            return;
+        }
+        if ("proj".equals(System.getProperty("tetraform.selftest.mode"))) {
+            buildProjectiles();
             return;
         }
         if ("dims".equals(System.getProperty("tetraform.selftest.mode"))) {

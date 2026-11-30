@@ -176,6 +176,12 @@ world. Using an item in the air works the same way, in your own slice. So it all
 * **Nether fortresses** are 4D: a nether brick hall with bridges out along ±x, ±z and ±w, each ending in a room.
   Every fortress has at least two blaze spawner rooms, a nether wart room and `nether_bridge` loot chests, and
   blazes and wither skeletons spawn inside.
+* **Bastion remnants** are built by vanilla's own bastion jigsaw pools (all four types, with their loot, piglins and
+  hoglins), hollowed out of the netherrack, and **ruined portals** also appear in the Nether.
+* **Thick structures:** a village or bastion stands in one plane (x-z, z-x, x-w or w-x) and is repeated in the
+  2 to 6 layers next to it along the remaining axis: a village in the x-z plane at W 4, three thick, also stands
+  at W 3 and W 5. Every layer has the same layout (and a bastion's layers are always the same type); village
+  layers each fit their own terrain. Fortresses don't need this: they are 4D through and through.
 * **The End:** stronghold portal rooms generate underground (fully 4D rooms with a lava pool, twelve frames and a
   silverfish spawner). An eye of ender flies toward the nearest one, and the remaining distance along W is shown
   above the hotbar. Fill the frames and vanilla opens the portal.
@@ -189,8 +195,12 @@ world. Using an item in the air works the same way, in your own slice. So it all
   two chests with vanilla's dungeon loot. Village chests get their vanilla loot tables too.
 * **Beds and respawn anchors** set a 4D spawn point (W included); you respawn there after death and after the
   End. Without one you respawn on the surface at the world spawn.
-* **Ender pearls, chorus fruit, `/spreadplayers`** and other mods' teleporters move your 4D position too, keeping
-  your W.
+* **Ender pearls, chorus fruit, `/spreadplayers`** and other mods' teleporters move your 4D position too (an ender
+  pearl takes you to the W it landed at).
+* **Bows, crossbows, tridents, snowballs, eggs and pearls** fly in 4D: fired with your view turned into W they
+  travel along your 4D look direction, hit blocks and creatures in the layers they pass through, and deal vanilla
+  damage.
+* **Mining** shows vanilla's crack particles and hit sounds, and a broken block bursts into particles.
 * **Elytra:** jump in mid-air to glide, with vanilla's flight physics extended to 4D (glide through W at a zw
   angle). Fireworks boost along your 4D look direction.
 * **Light** is 4D everywhere it matters: monster spawning needs darkness (caves are dark, the surface is dark at
@@ -199,7 +209,7 @@ world. Using an item in the air works the same way, in your own slice. So it all
 ## Mobs
 
 * **Caps:** mobs within 128 blocks of a player (4D distance) are counted; by default the hostile cap is vanilla's
-  70 squared (4,900) and the passive cap vanilla's 10 cubed (1,000). Monsters spawn in groups in dark places
+  70 times 5 (350) and the passive cap vanilla's 10 times 10 (100). Monsters spawn in groups in dark places
   (caves included), animals on lit grass, from vanilla's plains spawn lists.
 * **Passive groups** are up to twice vanilla's size (`passiveGroupScale`).
 * **Creepers** always deal reduced damage (`creeperDamage`, 0.5 by default, in every dimension). Whether they
@@ -254,7 +264,7 @@ the mod jar. You must be logged in to GitHub to download artifacts.
 To build locally:
 
 ```
-./gradlew build            # -> build/libs/tetraform-0.3.5.jar (needs JDK 25)
+./gradlew build            # -> build/libs/tetraform-0.3.6.jar (needs JDK 25)
 ./gradlew test             # 4D math tests
 ./gradlew runClient        # optional: -PautoJoin=host:port
 ./gradlew runServer
@@ -279,7 +289,9 @@ To build locally:
 * WTHIT and other tooltip mods see blocks and creatures through vanilla's client state; only Jade's server data
   is bridged so far.
 * Nether biomes are 4D regions, but the client's vanilla biome (fog colour, ambient particles, music) is nether
-  wastes everywhere. Bastions and ruined portals don't generate in the Nether yet.
+  wastes everywhere.
+* An arrow that hits a creature while flying straight along W knocks it back along x or z (vanilla knockback has
+  no W direction).
 * Upgrading from 0.1.0: the key-binding ids changed so the new defaults apply; earlier custom bindings for
   Tetraform keys need to be set again.
 * Worlds created before this version can contain caves that open into lakes, and those can still flood if

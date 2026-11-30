@@ -86,7 +86,7 @@ public final class ServerWorld4 {
             }
         }
         this.generator = new TerrainGenerator4(level.getSeed(), kind, spikes);
-        if (kind != Tetraform.Kind.NETHER) this.generator.structures = new Structures4(server, generator, level.getSeed(), kind);
+        this.generator.structures = new Structures4(server, generator, level.getSeed(), kind);
         int threads = Config4.GEN_THREADS.get();
         if (threads <= 0) threads = Math.max(1, Math.min(6, Runtime.getRuntime().availableProcessors() - 2));
         this.workers = Executors.newFixedThreadPool(threads, r -> {
@@ -256,7 +256,8 @@ public final class ServerWorld4 {
         if (w == null) return;
         PlayerState4 st = state(p);
         if (p.level().getGameTime() < st.keep4DUntil || !st.initialized) return;
-        st.pos = new Vec4(p.getX(), p.getY(), p.getZ(), st.pos.w());
+        Double pearlW = Projectiles4.TELEPORT_W.get();
+        st.pos = new Vec4(p.getX(), p.getY(), p.getZ(), pearlW != null ? pearlW : st.pos.w());
         st.dimension = p.level().dimension().identifier().toString();
         w.loadNow((int) Math.floor(p.getX()) >> 4, (int) Math.floor(p.getZ()) >> 4, (int) Math.floor(st.pos.w()) >> 4);
         w.sendTeleport(p, false);

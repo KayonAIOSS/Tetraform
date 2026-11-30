@@ -29,9 +29,9 @@ public final class Config4 {
         b.push("mobs");
         SPAWN_MOBS = b.define("spawnMobs", true);
         HOSTILE_CAP = b.comment("Most hostile mobs within 128 blocks (4D distance) of a player before natural spawning stops.",
-                "Default 4900 is vanilla's 70 squared.").defineInRange("hostileCap", 4900, 0, 100000);
+                "Default 350 is vanilla's 70 times 5.").defineInRange("hostileCap", 350, 0, 100000);
         PASSIVE_CAP = b.comment("Most passive animals within 128 blocks (4D distance) of a player before natural spawning stops.",
-                "Default 1000 is vanilla's 10 cubed.").defineInRange("passiveCap", 1000, 0, 100000);
+                "Default 100 is vanilla's 10 times 10.").defineInRange("passiveCap", 100, 0, 100000);
         PASSIVE_GROUP_SCALE = b.comment("Passive animals spawn in groups up to this many times vanilla's largest group.")
                 .defineInRange("passiveGroupScale", 2.0, 1.0, 8.0);
         CREEPER_DAMAGE = b.comment("Creeper explosion damage multiplier (applies everywhere, 4D or not).",

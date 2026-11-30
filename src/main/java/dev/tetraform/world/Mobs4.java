@@ -22,7 +22,7 @@ import java.util.List;
  * despawning, cheaper ticking far from players, and creeper explosions.
  * <p>
  * Caps count mobs within 128 blocks of a player in 4D (vanilla counts the 8-chunk square around each player).
- * By default the hostile cap is vanilla's 70 squared and the passive cap vanilla's 10 cubed, and passive animals
+ * By default the hostile cap is vanilla's 70 times 5 and the passive cap vanilla's 10 times 10, and passive animals
  * come in groups up to twice vanilla's size.
  */
 public final class Mobs4 {

@@ -74,6 +74,9 @@ public final class Structures4 {
         final List<CompoundTag> entityTags = new ArrayList<>();
         String name = "";
         Vec4 origin = Vec4.ZERO;
+        /** The same structure again in the neighbouring layers along the fixed axis (villages and bastions). */
+        List<Site> stack = List.of();
+        int thickness = 1;
 
         Site(Plane plane, int cCoord) {
             this.plane = plane;
@@ -163,6 +166,7 @@ public final class Structures4 {
         long h = seed ^ (rx * 0x9E3779B97F4A7C15L) ^ (rz * 0xC2B2AE3D27D4EB4FL) ^ (rw * 0x165667B19E3779F9L);
         RandomSource rng = RandomSource.create(h);
         if (kind == dev.tetraform.Tetraform.Kind.END) return endCity(rx, rz, rw, rng);
+        if (kind == dev.tetraform.Tetraform.Kind.NETHER) return netherSite(rx, rz, rw, rng);
         if (kind != dev.tetraform.Tetraform.Kind.OVERWORLD) return NONE;
         if (rng.nextFloat() > 0.35f) return NONE;
         int x0 = rx * REGION + 32 + rng.nextInt(REGION - 64);
@@ -184,8 +188,11 @@ public final class Structures4 {
             single(site, rng, Identifier.withDefaultNamespace("igloo/top"), u0, sh + 1, v0, true);
             site.name = "igloo";
         } else if (rng.nextFloat() < 0.6f && flatEnough(plane, u0, v0, c0, sh)) {
-            village(site, rng, u0, v0, sh);
+            long layout = rng.nextLong();
+            village(site, RandomSource.create(layout), u0, v0, sh);
             site.name = "village";
+            // a village is several layers thick along its fixed axis: the same layout, fitted to each layer's terrain
+            stack(site, 2 + rng.nextInt(5), (s, c) -> village(s, RandomSource.create(layout), u0, v0, surface(plane, u0, v0, c)));
         } else {
             int n = 1 + rng.nextInt(10);
             single(site, rng, Identifier.withDefaultNamespace("ruined_portal/portal_" + n), u0, sh - 1 - rng.nextInt(3), v0, true);
@@ -275,6 +282,59 @@ public final class Structures4 {
         }
     }
 
+    /**
+     * Builds the same structure in the layers next to {@code site} along its fixed axis, {@code thickness} layers in
+     * all (2 to 6), centred on the site's own layer: a village in the x-z plane at W 4, three thick, also stands at
+     * W 3 and W 5. Each layer is assembled from the same random seed, so it has the same layout and pieces.
+     */
+    private void stack(Site site, int thickness, java.util.function.BiConsumer<Site, Integer> build) {
+        if (site.count == 0 || thickness < 2) return;
+        List<Site> layers = new ArrayList<>();
+        int first = site.cCoord - (thickness - 1) / 2;
+        for (int c = first; c < first + thickness; c++) {
+            if (c == site.cCoord) continue;
+            Site layer = new Site(site.plane, c);
+            layer.name = site.name;
+            layer.origin = site.origin;
+            build.accept(layer, c);
+            if (layer.count > 0) layers.add(layer);
+        }
+        site.stack = layers;
+        site.thickness = thickness;
+    }
+
+    // ------------------------------------------------------------------ the Nether
+
+    /** Bastion remnants (stacked like villages, every layer the same type) and ruined portals in the 4D Nether. */
+    private Site netherSite(int rx, int rz, int rw, RandomSource rng) {
+        float r = rng.nextFloat();
+        if (r > 0.42f) return NONE;
+        int x0 = rx * REGION + 32 + rng.nextInt(REGION - 64);
+        int z0 = rz * REGION + 32 + rng.nextInt(REGION - 64);
+        int w0 = rw * REGION + 32 + rng.nextInt(REGION - 64);
+        Plane plane = Plane.values()[rng.nextInt(Plane.values().length)];
+        int[] o = {x0, z0, w0};
+        int u0 = o[plane.u], v0 = o[plane.v], c0 = o[plane.c];
+        Site site = new Site(plane, c0);
+        NetherTerrain4 nether = gen.nether();
+        if (r < 0.22f) {
+            // vanilla starts bastions at y 33, just above the lava sea
+            site.origin = new Vec4(x0 + 0.5, 34, z0 + 0.5, w0 + 0.5);
+            site.name = "bastion_remnant";
+            long layout = rng.nextLong();
+            jigsaw(site, RandomSource.create(layout), "bastion/starts", u0, v0, 33, true);
+            stack(site, 2 + rng.nextInt(5), (s, c) -> jigsaw(s, RandomSource.create(layout), "bastion/starts", u0, v0, 33, true));
+        } else {
+            int floor = nether == null ? 40 : nether.floorNear(o[0], o[1], o[2]);
+            if (floor < 0) return NONE;
+            site.origin = new Vec4(x0 + 0.5, floor, z0 + 0.5, w0 + 0.5);
+            site.name = "ruined_portal";
+            int n = 1 + rng.nextInt(10);
+            single(site, rng, Identifier.withDefaultNamespace("ruined_portal/portal_" + n), u0, floor - 1 - rng.nextInt(2), v0, false);
+        }
+        return site.count == 0 ? NONE : site;
+    }
+
     private boolean flatEnough(Plane p, int u, int v, int c, int h) {
         for (int du = -24; du <= 24; du += 12) for (int dv = -24; dv <= 24; dv += 12) {
             int s = surface(p, u + du, v + dv, c);
@@ -313,22 +373,32 @@ public final class Structures4 {
     private record Piece(SinglePoolElement element, Rotation rot, BlockPos pos, BoundingBox box, boolean rigid, int depth) {}
 
     private void village(Site site, RandomSource rng, int u0, int v0, int sh) {
+        jigsaw(site, rng, "village/plains/town_centers", u0, v0, sh, false);
+    }
+
+    /**
+     * Vanilla's jigsaw assembly from a start pool. Villages sit on the terrain and only check pieces against each
+     * other in the template plane (streets and houses never stack); bastions are rigid, start at a fixed height
+     * ({@code y} is then the absolute start height) and check pieces in full 3D, since their halls stack.
+     */
+    private void jigsaw(Site site, RandomSource rng, String startPool, int u0, int v0, int y, boolean bastion) {
         var pools = server.registryAccess().lookupOrThrow(Registries.TEMPLATE_POOL);
-        var start = pools.get(ResourceKey.create(Registries.TEMPLATE_POOL, Identifier.withDefaultNamespace("village/plains/town_centers")));
+        var start = pools.get(ResourceKey.create(Registries.TEMPLATE_POOL, Identifier.withDefaultNamespace(startPool)));
         if (start.isEmpty()) return;
         StructurePoolElement first = start.get().value().getRandomTemplate(rng);
         if (!(first instanceof SinglePoolElement se)) return;
         Rotation rot0 = Rotation.getRandom(rng);
-        BlockPos p0 = new BlockPos(u0, sh + 1 - first.getGroundLevelDelta(), v0);
+        BlockPos p0 = new BlockPos(u0, bastion ? y : y + 1 - first.getGroundLevelDelta(), v0);
+        int maxPieces = bastion ? 240 : MAX_PIECES;
         List<Piece> pieces = new ArrayList<>();
         Piece root = new Piece(se, rot0, p0, se.getBoundingBox(templates(), p0, rot0), se.getProjection() == StructureTemplatePool.Projection.RIGID, 0);
         pieces.add(root);
         ArrayDeque<Piece> queue = new ArrayDeque<>();
         queue.add(root);
-        while (!queue.isEmpty() && pieces.size() < MAX_PIECES) {
+        while (!queue.isEmpty() && pieces.size() < maxPieces) {
             Piece parent = queue.poll();
             for (StructureTemplate.JigsawBlockInfo j : parent.element().getShuffledJigsawBlocks(templates(), parent.pos(), parent.rot(), rng)) {
-                if (pieces.size() >= MAX_PIECES) break;
+                if (pieces.size() >= maxPieces) break;
                 var poolHolder = pools.get(j.pool());
                 if (poolHolder.isEmpty()) continue;
                 StructureTemplatePool pool = poolHolder.get().value();
@@ -336,9 +406,9 @@ public final class Structures4 {
                 if (parent.depth() + 1 > MAX_DEPTH) pool = pool.getFallback().value();
                 Direction front = JigsawBlock.getFrontFacing(j.state());
                 BlockPos target = j.pos().relative(front);
-                Piece placed = attach(parent, j, target, pool, pieces, rng, u0, v0, site);
+                Piece placed = attach(parent, j, target, pool, pieces, rng, u0, v0, site, bastion);
                 if (placed == null && parent.depth() + 1 <= MAX_DEPTH) {
-                    placed = attach(parent, j, target, pool.getFallback().value(), pieces, rng, u0, v0, site);
+                    placed = attach(parent, j, target, pool.getFallback().value(), pieces, rng, u0, v0, site, bastion);
                 }
                 if (placed != null) {
                     pieces.add(placed);
@@ -353,10 +423,16 @@ public final class Structures4 {
             // Legacy pieces skip air like vanilla. Rigid ones keep the air above their ground layer, which stands in
             // for vanilla's "beard" terrain adaptation: a house built into a slope is hollowed out, not filled.
             AirMode air = !legacy ? AirMode.ALL : p.rigid() ? AirMode.ABOVE_GROUND : AirMode.NONE;
+            if (bastion) {
+                // bastion pieces write their air, hollowing their halls out of the netherrack (vanilla's mostly stand
+                // in the open lava caverns; the 4D Nether is solid more often), with no dirt foundation
+                emit(site, t, p.rot(), p.pos(), true, 0, false, AirMode.ALL, false);
+                continue;
+            }
             boolean street = p.element().getTemplateLocation().getPath().contains("/streets/");
             emit(site, t, p.rot(), p.pos(), p.rigid(), p.element().getGroundLevelDelta(), p.rigid(), air, street);
         }
-        greenExposedDirt(site);
+        if (!bastion) greenExposedDirt(site);
     }
 
     /**
@@ -380,7 +456,7 @@ public final class Structures4 {
     }
 
     private Piece attach(Piece parent, StructureTemplate.JigsawBlockInfo j, BlockPos target, StructureTemplatePool pool, List<Piece> pieces,
-                         RandomSource rng, int u0, int v0, Site site) {
+                         RandomSource rng, int u0, int v0, Site site, boolean threeD) {
         for (StructurePoolElement e : pool.getShuffledTemplates(rng)) {
             if (e instanceof EmptyPoolElement) return null;
             if (!(e instanceof SinglePoolElement se)) continue;
@@ -398,7 +474,7 @@ public final class Structures4 {
                     BoundingBox box = se.getBoundingBox(templates(), origin, rot);
                     if (Math.max(Math.abs(box.minX() - u0), Math.abs(box.maxX() - u0)) > MAX_RADIUS
                             || Math.max(Math.abs(box.minZ() - v0), Math.abs(box.maxZ() - v0)) > MAX_RADIUS) continue;
-                    if (!fits(box, parent, pieces)) continue;
+                    if (threeD ? !fits3D(box, parent, pieces) : !fits(box, parent, pieces)) continue;
                     return new Piece(se, rot, origin, box, rigid, parent.depth() + 1);
                 }
             }
@@ -412,6 +488,24 @@ public final class Structures4 {
 
     private static boolean inside2D(BoundingBox in, BoundingBox out) {
         return in.minX() >= out.minX() && in.maxX() <= out.maxX() && in.minZ() >= out.minZ() && in.maxZ() <= out.maxZ();
+    }
+
+    private static boolean inside3D(BoundingBox in, BoundingBox out) {
+        return inside2D(in, out) && in.minY() >= out.minY() && in.maxY() <= out.maxY();
+    }
+
+    /** Vanilla's rule in full 3D: a piece may not overlap another, except inside its parent's box. */
+    private static boolean fits3D(BoundingBox box, Piece parent, List<Piece> pieces) {
+        boolean internal = inside3D(box, parent.box());
+        for (Piece p : pieces) {
+            if (p == parent) {
+                if (!internal && box.intersects(p.box())) return false;
+                continue;
+            }
+            if (internal && !inside3D(p.box(), parent.box())) continue;
+            if (box.intersects(p.box())) return false;
+        }
+        return true;
     }
 
     private static boolean fits(BoundingBox box, Piece parent, List<Piece> pieces) {
@@ -507,7 +601,7 @@ public final class Structures4 {
         Vec4 o = best.origin;
         return String.format(java.util.Locale.ROOT, "%s (%s plane) at %d %d %d %d", best.name, best.plane.name(),
                 (int) Math.floor(o.x()), (int) Math.floor(o.y()), (int) Math.floor(o.z()), (int) Math.floor(o.w()))
-                + String.format(java.util.Locale.ROOT, " (%d blocks, %d entities)", best.count, best.entityPos.size());
+                + String.format(java.util.Locale.ROOT, " (%d layers thick, %d blocks, %d entities per layer)", best.thickness, best.count, best.entityPos.size());
     }
 
     // ------------------------------------------------------------------ placement into columns
@@ -520,7 +614,9 @@ public final class Structures4 {
         int rx = Math.floorDiv(bx, REGION), rz = Math.floorDiv(bz, REGION), rw = Math.floorDiv(bw, REGION);
         for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) for (int dw = -1; dw <= 1; dw++) {
             Site s = site(rx + dx, rz + dz, rw + dw);
-            if (s != NONE) out.add(s);
+            if (s == NONE) continue;
+            out.add(s);
+            out.addAll(s.stack);
         }
         return out;
     }

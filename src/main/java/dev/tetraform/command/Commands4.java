@@ -466,10 +466,23 @@ public final class Commands4 {
                     (int) Math.floor(s.x()), (int) Math.floor(s.y()), (int) Math.floor(s.z()), (int) Math.floor(s.w()), (int) Math.round(s.distance(from)))), false);
             return 1;
         }
+        if (id.contains("fortress")) {
+            ServerWorld4 w = world(c);
+            Vec4 from = Pos4Argument.origin(c.getSource());
+            Vec4 s = w.kind == dev.tetraform.Tetraform.Kind.NETHER ? dev.tetraform.world.Fortress4.nearest(w.generator().seed(), from) : null;
+            if (s == null) {
+                c.getSource().sendFailure(Component.literal("No 4D nether fortress found nearby"));
+                return 0;
+            }
+            c.getSource().sendSuccess(() -> Component.literal(String.format(Locale.ROOT, "Nearest fortress hall at %d %d %d %d (%d blocks away in 4D)",
+                    (int) Math.floor(s.x()), (int) Math.floor(s.y()), (int) Math.floor(s.z()), (int) Math.floor(s.w()), (int) Math.round(s.distance(from)))), false);
+            return 1;
+        }
         String kind = id.contains("village") ? "village" : id.contains("ruined_portal") ? "ruined_portal"
-                : id.contains("igloo") ? "igloo" : id.contains("shipwreck") ? "shipwreck" : null;
+                : id.contains("igloo") ? "igloo" : id.contains("shipwreck") ? "shipwreck" : id.contains("bastion") ? "bastion_remnant"
+                : id.contains("end_city") ? "end_city" : null;
         if (kind == null) {
-            c.getSource().sendFailure(Component.literal(id + " does not generate in the 4D world (villages, ruined portals, igloos and shipwrecks do)"));
+            c.getSource().sendFailure(Component.literal(id + " does not generate in the 4D world (villages, ruined portals, igloos, shipwrecks, fortresses, bastions and end cities do)"));
             return 0;
         }
         return locate(c, kind);

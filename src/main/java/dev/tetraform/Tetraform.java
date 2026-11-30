@@ -62,6 +62,10 @@ public final class Tetraform {
                     .sync(net.minecraft.network.codec.ByteBufCodecs.DOUBLE)
                     .build());
 
+    /** Speed along W of a projectile fired through a turned slice (vanilla only moves entities in x, y and z). */
+    public static final Supplier<AttachmentType<Double>> PROJECTILE_VW = ATTACHMENTS.register("projectile_vw",
+            () -> AttachmentType.builder(() -> 0.0).serialize(com.mojang.serialization.Codec.DOUBLE.fieldOf("vw")).build());
+
     public static final Supplier<AttachmentType<PlayerState4>> PLAYER4 = ATTACHMENTS.register("player4",
             () -> AttachmentType.serializable(PlayerState4::new).copyOnDeath().build());
 
@@ -90,6 +94,7 @@ public final class Tetraform {
         NeoForge.EVENT_BUS.register(ServerEvents4.class);
         NeoForge.EVENT_BUS.register(dev.tetraform.world.Mobs4.class);
         NeoForge.EVENT_BUS.register(dev.tetraform.world.Dimensions4.class);
+        NeoForge.EVENT_BUS.register(dev.tetraform.world.Projectiles4.class);
         NeoForge.EVENT_BUS.addListener(Commands4::register);
     }
 

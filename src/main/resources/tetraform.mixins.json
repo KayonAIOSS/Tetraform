@@ -24,7 +24,10 @@
     "JadeServer4Mixin",
     "WorldGen4Mixin",
     "EndPortal4Mixin",
-    "DragonFight4Mixin"
+    "DragonFight4Mixin",
+    "ProjectileAccessor",
+    "ArrowAccessor",
+    "EnderPearl4Mixin"
   ],
   "client": [
     "ClientInputAccessor",

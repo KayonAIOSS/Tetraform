@@ -105,12 +105,18 @@ public final class ServerEvents4 {
             event.setCanceled(true);
             return;
         }
+        // a player's projectile, fired through a turned slice: true 4D position and velocity
+        if (e instanceof net.minecraft.world.entity.projectile.Projectile pr0 && pr0.getOwner() instanceof ServerPlayer sp0
+                && Projectiles4.fromTurnedSlice(pr0, sp0)) return;
         if (ctx != null && !(e instanceof ServerPlayer)) {
             W4.set(e, ctx.w());
             return;
         }
         net.minecraft.world.entity.Entity owner = null;
-        if (e instanceof net.minecraft.world.entity.projectile.Projectile pr) owner = pr.getOwner();
+        if (e instanceof net.minecraft.world.entity.projectile.Projectile pr) {
+            owner = pr.getOwner();
+            if (owner instanceof ServerPlayer sp && Projectiles4.fromTurnedSlice(pr, sp)) return;
+        }
         else if (e instanceof net.minecraft.world.entity.item.ItemEntity it) owner = it.getOwner();
         if (owner == null && e instanceof ServerPlayer sp) {
             W4.set(e, ServerWorld4.state(sp).pos.w());

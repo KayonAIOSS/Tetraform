@@ -98,9 +98,8 @@ public final class TerrainGenerator4 {
     }
 
     public Column4 generate(int cx, int cz, int cw) {
-        if (nether != null) return nether.generate(cx, cz, cw);
-        if (end != null) {
-            Column4 c = end.generate(cx, cz, cw);
+        if (nether != null || end != null) {
+            Column4 c = nether != null ? nether.generate(cx, cz, cw) : end.generate(cx, cz, cw);
             Structures4 st = structures;
             if (st != null) {
                 var ents = st.decorate(c);

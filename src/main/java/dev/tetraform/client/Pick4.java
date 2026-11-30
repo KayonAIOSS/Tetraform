@@ -50,6 +50,12 @@ public final class Pick4 {
         return standIn;
     }
 
+    /** The vanilla (render-space) cell the targeted block is drawn at, or null. */
+    public static BlockPos targetCell() {
+        Cell c = cell;
+        return c == null ? null : new BlockPos(c.x, c.y, c.z);
+    }
+
     /** Tells the server which 4D block the crosshair is on, whenever that changes. */
     private static void report(Cell c) {
         boolean same = c == null ? !sentAny : sentAny && sent != null && sent.x == c.x && sent.y == c.y && sent.z == c.z && sent.pos4.equals(c.pos4);

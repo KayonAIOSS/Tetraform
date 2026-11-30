@@ -97,6 +97,20 @@ final class NetherTerrain4 {
         return r;
     }
 
+    /** The terrain density at one point (the formula the grid samples). */
+    private double densityAt(double x, double y, double z, double w) {
+        double d = caves.sample(x / 96.0, y / 42.0, z / 96.0, w / 96.0) * 0.85 + caves2.sample(x / 38.0, y / 22.0, z / 38.0, w / 38.0) * 0.35;
+        return d + 0.02 + Math.max(0, (38 - y) / 11.0) + Math.max(0, (y - 98) / 9.0);
+    }
+
+    /** The lowest open floor above the lava sea at (x, z, w) (solid below, two blocks of room), or -1. */
+    int floorNear(int x, int z, int w) {
+        for (int y = LAVA_LEVEL + 2; y < ROOF - 12; y++) {
+            if (densityAt(x, y - 1, z, w) > 0 && densityAt(x, y, z, w) <= 0 && densityAt(x, y + 2, z, w) <= 0) return y;
+        }
+        return -1;
+    }
+
     int surfaceHeight(int x, int z, int w) {
         return LAVA_LEVEL + 1;
     }
