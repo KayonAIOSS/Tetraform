@@ -44,6 +44,25 @@ public abstract class ServerGamePacketListenerMixin {
         }
     }
 
+    /**
+     * Every menu packet (clicking a slot, the recipe book, buttons, renaming, trading) first asks vanilla whether the
+     * menu is still valid, which looks at the menu's block: in a 4D level that has to happen in the block's slice,
+     * or the crafting table, chest or furnace isn't found and the click is thrown away.
+     */
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(method = "*", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/inventory/AbstractContainerMenu;stillValid(Lnet/minecraft/world/entity/player/Player;)Z"))
+    private boolean tetraform$menuInSlice(net.minecraft.world.inventory.AbstractContainerMenu menu, net.minecraft.world.entity.player.Player p,
+                                          com.llamalad7.mixinextras.injector.wrapoperation.Operation<Boolean> original) {
+        dev.tetraform.world.Access4.Mapper m = dev.tetraform.world.Access4.forEntity(this.player.level(), this.player);
+        if (m == null) return original.call(menu, p);
+        dev.tetraform.world.Access4.Mapper prev = dev.tetraform.world.Access4.push(m);
+        try {
+            return original.call(menu, p);
+        } finally {
+            dev.tetraform.world.Access4.pop(prev);
+        }
+    }
+
     @Inject(method = "teleport(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;)V", at = @At("RETURN"))
     private void tetraform$teleport4(net.minecraft.world.entity.PositionMoveRotation dest, java.util.Set<net.minecraft.world.entity.Relative> rel, CallbackInfo ci) {
         dev.tetraform.world.ServerWorld4.afterVanillaTeleport(this.player);

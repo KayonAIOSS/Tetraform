@@ -391,6 +391,16 @@ public final class DevSelfTest {
         });
         step(3, () -> logMenu("crafting table at zw 0, just opened"));
         step(40, () -> logMenu("crafting table at zw 0, 2 s later"));
+        // craft: a log from the hotbar (menu slot 37) into the grid (slot 1), then shift-click the result (slot 0)
+        step(5, () -> cmd("give @s oak_log 2"));
+        step(10, () -> {
+            var menu = mc().player.containerMenu;
+            mc().gameMode.handleContainerInput(menu.containerId, 37, 0, net.minecraft.world.inventory.ContainerInput.PICKUP, mc().player);
+            mc().gameMode.handleContainerInput(menu.containerId, 1, 0, net.minecraft.world.inventory.ContainerInput.PICKUP, mc().player);
+        });
+        step(10, () -> serverHere((l, sp) -> log("crafting grid: slot1 " + sp.containerMenu.getSlot(1).getItem() + " result " + sp.containerMenu.getSlot(0).getItem())));
+        step(5, () -> mc().gameMode.handleContainerInput(mc().player.containerMenu.containerId, 0, 0, net.minecraft.world.inventory.ContainerInput.QUICK_MOVE, mc().player));
+        step(10, () -> serverHere((l, sp) -> log("after taking the result: planks in inventory " + sp.getInventory().countItem(net.minecraft.world.item.Items.OAK_PLANKS))));
         step(5, () -> mc().player.closeContainer());
         // turned and walked: the on-screen position no longer matches the world one
         step(10, () -> cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 30 90"));
