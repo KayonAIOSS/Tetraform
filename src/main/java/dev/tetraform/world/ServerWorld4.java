@@ -1099,6 +1099,10 @@ public final class ServerWorld4 {
         Double target = wTargets.get(mob);
         net.minecraft.world.entity.LivingEntity t = mob.getTarget();
         if (t != null && Math.abs(W4.get(t) - w) > 0.02) target = W4.get(t);
+        if (t == null && mob instanceof net.minecraft.world.entity.animal.Animal animal) {
+            Double sensed = animalWTarget(animal, w);
+            if (sensed != null && Math.abs(sensed - w) > 0.02) target = sensed;
+        }
         // villagers and golems stay with their village's layer; other creatures drift through W now and then
         boolean homebody = mob instanceof net.minecraft.world.entity.npc.villager.AbstractVillager || mob instanceof net.minecraft.world.entity.animal.golem.IronGolem;
         if (target == null && !homebody && mob.getNavigation().isDone() && random.nextInt(1200) == 0) {
@@ -1115,6 +1119,33 @@ public final class ServerWorld4 {
         W4.set(mob, Math.abs(target - nw) < 1.0E-3 ? target : nw);
         if (Math.abs(target - nw) < 1.0E-3) wTargets.remove(mob);
         else wTargets.put(mob, target);
+    }
+
+    /**
+     * The W an animal wants to move to: a mate's when it is in love, else that of a player within reach holding its
+     * food. Animals sense these up to 2 blocks away along W (by W alone, not the player's slice: they're simple).
+     */
+    private Double animalWTarget(net.minecraft.world.entity.animal.Animal animal, double w) {
+        if (animal.isInLove()) {
+            net.minecraft.world.entity.animal.Animal best = null;
+            double bd = Double.MAX_VALUE;
+            for (var other : level.getEntitiesOfClass(animal.getClass(), animal.getBoundingBox().inflate(8.0),
+                    o -> o != animal && o.isInLove() && Math.abs(W4.get(o) - w) <= 2.5)) {
+                double d = other.distanceToSqr(animal);
+                if (d < bd) {
+                    bd = d;
+                    best = other;
+                }
+            }
+            if (best != null) return W4.get(best);
+        }
+        for (ServerPlayer p : level.players()) {
+            if (p.isSpectator()) continue;
+            Vec4 pp = state(p).pos;
+            if (Math.abs(pp.w() - w) > 2.5 || p.distanceToSqr(animal) > 10 * 10) continue;
+            if (animal.isFood(p.getMainHandItem()) || animal.isFood(p.getOffhandItem())) return pp.w();
+        }
+        return null;
     }
 
     private boolean roomAt(net.minecraft.world.entity.Entity e, double w) {

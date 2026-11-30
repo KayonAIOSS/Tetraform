@@ -350,6 +350,111 @@ public final class DevSelfTest {
         });
     }
 
+    private static void logMenu(String when) {
+        serverHere((l, sp) -> log(when + ": server menu " + sp.containerMenu.getClass().getSimpleName() + " | client screen "
+                + (mc().gui.screen() == null ? "none" : mc().gui.screen().getClass().getSimpleName())));
+    }
+
+    /** Crafting table and chest menus stay open, straight and with the view turned; hitting faded mobs; animals and food. */
+    private static void buildMenus() {
+        int py = 150;
+        step(0, () -> {
+            if (!mc().player.isAlive()) mc().player.respawn();
+        });
+        step(60, () -> serverHere((l, sp) -> {
+            if (l.dimension() != net.minecraft.world.level.Level.OVERWORLD) {
+                sp.teleport(sp.findRespawnPositionAndUseSpawnBlock(false, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING));
+            }
+        }));
+        step(140, () -> {
+            cmd("gamemode creative");
+            cmd("tp @s ~" + (300 + (int) (System.currentTimeMillis() % 400)) + " " + py + " ~ ~");
+        });
+        step(80, () -> {
+            Vec4 p = ClientState4.pos;
+            x = (int) Math.floor(p.x()); z = (int) Math.floor(p.z()); w = (int) Math.floor(p.w()); y = py;
+            cmd("time set day");
+            cmd("fill " + (x - 8) + " " + (py - 1) + " " + (z - 8) + " " + (w - 8) + " " + (x + 8) + " " + (py - 1) + " " + (z + 8) + " " + (w + 8) + " grass_block");
+            cmd("fill " + (x - 8) + " " + py + " " + (z - 8) + " " + (w - 8) + " " + (x + 8) + " " + (py + 5) + " " + (z + 8) + " " + (w + 8) + " air");
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 30 0");
+            cmd("gamemode survival");
+            cmd("clear @s");
+        });
+        step(20, () -> {
+            cmd("setblock " + at(2, py, 0) + " crafting_table");
+            cmd("setblock " + at(2, py, 2) + " chest");
+        });
+        step(10, () -> mc().player.setXRot(35));
+        step(10, () -> {
+            log("target " + ClientState4.target);
+            net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey());
+        });
+        step(3, () -> logMenu("crafting table at zw 0, just opened"));
+        step(40, () -> logMenu("crafting table at zw 0, 2 s later"));
+        step(5, () -> mc().player.closeContainer());
+        // turned and walked: the on-screen position no longer matches the world one
+        step(10, () -> cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 30 90"));
+        step(20, () -> mc().options.keyLeft.setDown(true));
+        step(6, () -> mc().options.keyLeft.setDown(false));
+        step(10, () -> mc().options.keyRight.setDown(true));
+        step(6, () -> mc().options.keyRight.setDown(false));
+        step(20, () -> {
+            log("turned, back at " + ClientState4.pos + " target " + ClientState4.target);
+            net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey());
+        });
+        step(3, () -> logMenu("crafting table at zw 90, just opened"));
+        step(40, () -> logMenu("crafting table at zw 90, 2 s later"));
+        step(5, () -> mc().player.closeContainer());
+        // hitting faded creatures: one a layer off (half see-through), one nearly two layers off (very faint)
+        step(10, () -> {
+            cmd("gamemode creative");
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 12 0");
+            cmd("summon zombie " + (x + 3.5) + " " + py + " " + (z + 0.5) + " " + (w + 1.5) + " {NoAI:1b,PersistenceRequired:1b,Tags:[\"f1\"]}");
+        });
+        step(30, () -> log("aim at layer-1 zombie: target " + ClientState4.targetEntity + " alpha " + (ClientState4.targetEntity == null ? -1 : EntityView4.alpha(ClientState4.targetEntity))));
+        step(2, () -> net.minecraft.client.KeyMapping.click(mc().options.keyAttack.getKey()));
+        step(10, () -> serverHere((l, sp) -> {
+            for (var e : l.getAllEntities()) if (e.entityTags().contains("f1")) log("layer-1 zombie after one hit: hp " + ((net.minecraft.world.entity.LivingEntity) e).getHealth() + " removed " + e.isRemoved());
+        }));
+        step(5, () -> {
+            cmd("kill @e[tag=f1]");
+            cmd("summon zombie " + (x + 3.5) + " " + py + " " + (z + 0.5) + " " + (w + 2.6) + " {NoAI:1b,PersistenceRequired:1b,Tags:[\"f2\"]}");
+        });
+        step(30, () -> log("aim at faint zombie (2.1 layers off): target " + ClientState4.targetEntity + " alpha " + (ClientState4.targetEntity == null ? -1 : EntityView4.alpha(ClientState4.targetEntity))));
+        step(2, () -> mc().player.setYRot(-80));
+        step(5, () -> log("aim 10 degrees beside it: target " + ClientState4.targetEntity));
+        step(5, () -> cmd("kill @e[tag=f2]"));
+        // animals: a cow two layers off follows wheat; two cows in love two layers apart find each other
+        step(5, () -> {
+            cmd("give @s wheat 8");
+            mc().player.getInventory().setSelectedSlot(0);
+            cmd("summon cow " + (x + 5.5) + " " + py + " " + (z + 0.5) + " " + (w + 2.5) + " {Tags:[\"c1\"],PersistenceRequired:1b}");
+        });
+        step(5, () -> log("held " + mc().player.getMainHandItem()));
+        step(100, () -> serverHere((l, sp) -> {
+            for (var e : l.getAllEntities()) if (e.entityTags().contains("c1")) log("cow tempted by wheat: W " + dev.tetraform.world.W4.get(e) + " (player W " + dev.tetraform.world.W4.get(sp) + ") distance " + Math.sqrt(e.distanceToSqr(sp)));
+        }));
+        step(5, () -> {
+            cmd("clear @s");
+            cmd("kill @e[tag=c1]");
+            cmd("summon cow " + (x - 4.5) + " " + py + " " + (z + 3.5) + " " + (w + 0.5) + " {Tags:[\"m\"],InLove:600,PersistenceRequired:1b}");
+            cmd("summon cow " + (x - 3.5) + " " + py + " " + (z + 4.5) + " " + (w + 2.5) + " {Tags:[\"m\"],InLove:600,PersistenceRequired:1b}");
+        });
+        step(200, () -> serverHere((l, sp) -> {
+            StringBuilder sb = new StringBuilder();
+            int cows = 0, babies = 0;
+            for (var e : l.getAllEntities()) {
+                if (!(e instanceof net.minecraft.world.entity.animal.cow.Cow c) || e.distanceToSqr(sp) > 400) continue;
+                cows++;
+                if (c.isBaby()) babies++;
+                if (e.entityTags().contains("m")) sb.append(String.format("W %.2f ", dev.tetraform.world.W4.get(e)));
+            }
+            log("cows in love: " + sb + "| cows nearby " + cows + ", babies " + babies);
+        }));
+        step(20, () -> log("MARK done"));
+        step(40, () -> mc().stop());
+    }
+
     /** Picking up block drops and loose items, straight and with the view turned. */
     private static void buildPickup() {
         int py = 150;
@@ -582,6 +687,10 @@ public final class DevSelfTest {
     private static void build() {
         if ("shaders".equals(System.getProperty("tetraform.selftest.mode"))) {
             buildShaders();
+            return;
+        }
+        if ("menus".equals(System.getProperty("tetraform.selftest.mode"))) {
+            buildMenus();
             return;
         }
         if ("pickup".equals(System.getProperty("tetraform.selftest.mode"))) {

@@ -37,8 +37,32 @@ public final class Interaction4 {
         double blockDist = hit == null ? reach : hit.point().distance(eye);
         net.minecraft.world.entity.Entity bestEntity = null;
         double bestDist = Math.min(blockDist, player.entityInteractionRange());
+        // in render space (what you see): the camera ray against each creature's on-screen box
+        Vec4 rEye4 = ClientState4.eye();
+        double[] rEye = SliceManager.toRender(rEye4);
+        var look3 = player.getViewVector(1f);
         for (net.minecraft.world.entity.Entity e : Minecraft.getInstance().level.entitiesForRendering()) {
             if (e == player || !e.isPickable() || e.isSpectator()) continue;
+            if (e instanceof net.minecraft.world.entity.LivingEntity) {
+                // a creature you see faded (off your slice) can still be hit, but its hit box shrinks with its
+                // opacity: the further off along the hidden axis, the smaller the target
+                float a = EntityView4.alpha(e);
+                if (a <= 0.02f) continue;
+                double scale = a >= 0.999f ? 1.0 : Math.max(0.12, a / 0.75 * 0.8);
+                double[] c = SliceManager.toRender(new Vec4(e.getX(), e.getY(), e.getZ(), dev.tetraform.world.W4.get(e)));
+                double hx = e.getBbWidth() / 2 * scale, hh = e.getBbHeight() / 2 * scale, cy = e.getY() + e.getBbHeight() / 2;
+                var box3 = new net.minecraft.world.phys.AABB(c[0] - hx, cy - hh, c[2] - hx, c[0] + hx, cy + hh, c[2] + hx);
+                var from = new net.minecraft.world.phys.Vec3(rEye[0], rEye[1], rEye[2]);
+                var hit3 = box3.clip(from, from.add(look3.scale(bestDist)));
+                if (hit3.isPresent()) {
+                    double d = hit3.get().distanceTo(from);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestEntity = e;
+                    }
+                }
+                continue;
+            }
             net.minecraft.world.phys.AABB bb = e.getBoundingBox();
             double w = dev.tetraform.world.W4.get(e), hw = Math.max(0.15, e.getBbWidth() / 2);
             AABB4 box = new AABB4(bb.minX, bb.minY, bb.minZ, w - hw, bb.maxX, bb.maxY, bb.maxZ, w + hw);

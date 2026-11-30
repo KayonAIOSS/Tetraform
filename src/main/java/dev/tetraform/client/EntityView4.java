@@ -48,6 +48,12 @@ public final class EntityView4 {
         return (float) (0.75 * (1 - gap / fade));
     }
 
+    /** How opaque {@code e} is drawn right now (1 on the slice, less off it, 0 hidden). */
+    public static float alpha(Entity e) {
+        if (!applies(e)) return 1.0f;
+        return alphaFor(e, offSlice(e, e.getX(), e.getZ()));
+    }
+
     /** null = not a 4D case (use vanilla logic). */
     public static Boolean visible(Entity e, float pt) {
         if (!applies(e)) return null;

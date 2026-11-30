@@ -27,7 +27,9 @@
     "DragonFight4Mixin",
     "ProjectileAccessor",
     "ArrowAccessor",
-    "EnderPearl4Mixin"
+    "EnderPearl4Mixin",
+    "PlayerReach4Mixin",
+    "ServerPlayerMenu4Mixin"
   ],
   "client": [
     "ClientInputAccessor",

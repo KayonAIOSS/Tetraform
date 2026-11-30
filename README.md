@@ -206,6 +206,12 @@ world. Using an item in the air works the same way, in your own slice. So it all
 * **Creatures near your slice** show see-through: one your slice passes through is drawn normally, one a little off
   it (measured along the slice's normal, so at any zw angle) fades out with distance, and past the fade distance
   (2 blocks by default) it is hidden. Items, arrows and boats only show while your slice passes through them.
+  Faded creatures can be hit too, but their hit box shrinks with their opacity: one a layer off is half size,
+  a faint one near the fade distance has to be hit dead centre.
+* **Crafting tables, chests, furnaces and other menus** stay open while you are in reach in 4D (vanilla's
+  "still in reach" check runs in the block's own slice, from your true 4D position).
+* **Animals** notice food you hold out and possible mates up to 2 blocks away along W, and walk through W to
+  reach you or each other (by W alone: they don't need to be in your turned slice).
 * **Elytra:** jump in mid-air to glide, with vanilla's flight physics extended to 4D (glide through W at a zw
   angle). Fireworks boost along your 4D look direction.
 * **Light** is 4D everywhere it matters: monster spawning needs darkness (caves are dark, the surface is dark at
@@ -275,7 +281,7 @@ the mod jar. You must be logged in to GitHub to download artifacts.
 To build locally:
 
 ```
-./gradlew build            # -> build/libs/tetraform-0.3.7.jar (needs JDK 25)
+./gradlew build            # -> build/libs/tetraform-0.3.8.jar (needs JDK 25)
 ./gradlew test             # 4D math tests
 ./gradlew runClient        # optional: -PautoJoin=host:port
 ./gradlew runServer
