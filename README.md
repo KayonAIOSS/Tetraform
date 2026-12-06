@@ -17,7 +17,7 @@ worlds created before the mod was installed.
 | **World storage** | 16×16×16×16 tesseract sections in palette-compressed, bit-packed storage, stacked into 256-tall columns keyed by (cx, cz, cw). They are saved in `<world>/tetraform4d/<dimension>/`. |
 | **Terrain** | The height field is a function of (x, z, w). Caves come from 4D simplex noise and trees grow hyperspherical canopies. Generation runs off-thread. |
 | **Neighbours** | Every block has **8** face neighbours (`Direction4`: ±x, ±y, ±z, ±w). Face culling, redstone, fluids and light all use them. |
-| **Physics** | Swept hyperbox collision on all four axes, with step-up, gravity, swimming and creative flight. You only collide with blocks drawn in your slice: you can't stand on, bump into or enter a portal you can't see one layer over along the hidden axis. |
+| **Physics** | Swept hyperbox collision on all four axes, with step-up, gravity, swimming (swim into a bank and you climb out, like vanilla) and creative flight. You only collide with blocks drawn in your slice: you can't stand on, bump into or enter a portal you can't see one layer over along the hidden axis. |
 | **Redstone** | Dust networks connect along all 6 horizontal directions (x, z **and w**) plus up and down steps. Levers, buttons, redstone blocks, torches, lamps and conductive blocks all work. |
 | **Fluids / gravity / TNT** | Water and lava spread in 6 horizontal directions, form infinite sources and mix into obsidian and cobblestone. Sand and gravel fall. TNT blows up a 4D hyperball. |
 | **Creatures** | **Every vanilla creature** (animals, monsters, villagers, iron golems) and every item entity has a W coordinate. Each one runs its normal vanilla AI inside its own x-y-z slice, so pathfinding, line of sight, sun burning and doors all work against the 4D world. Creatures drift into neighbouring W layers now and then, and a hunting monster lines its W up with its target. They are drawn with their **vanilla models** (player skins and skin-layer mods included). They only see, attack and collide with things in their own slice. Your W rotation changes only what you see: when you snap ana with `Z`, a cow looking at you doesn't appear to turn. Walk forward and you leave its slice, so it disappears. |
@@ -197,7 +197,7 @@ world. Using an item in the air works the same way, in your own slice. So it all
   End. Without one you respawn on the surface at the world spawn.
 * **Ender pearls, chorus fruit, `/spreadplayers`** and other mods' teleporters move your 4D position too (an ender
   pearl takes you to the W it landed at).
-* **Bows, crossbows, tridents, snowballs, eggs and pearls** fly in 4D: fired with your view turned into W they
+* **Bows, crossbows, tridents, snowballs, eggs and pearls** fly in 4D (and right-clicking a plain block with a bow, food or a shield uses the item, like vanilla): fired with your view turned into W they
   travel along your 4D look direction, hit blocks and creatures in the layers they pass through, and deal vanilla
   damage.
 * **Mining** shows vanilla's crack particles and hit sounds, and a broken block bursts into particles.
@@ -281,7 +281,7 @@ the mod jar. You must be logged in to GitHub to download artifacts.
 To build locally:
 
 ```
-./gradlew build            # -> build/libs/tetraform-0.3.9.jar (needs JDK 25)
+./gradlew build            # -> build/libs/tetraform-0.3.10.jar (needs JDK 25)
 ./gradlew test             # 4D math tests
 ./gradlew runClient        # optional: -PautoJoin=host:port
 ./gradlew runServer

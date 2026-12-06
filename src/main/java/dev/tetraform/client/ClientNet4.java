@@ -69,6 +69,11 @@ public final class ClientNet4 {
             if (player != null) Movement4.mirror(player);
         });
         e.register(Net4.OpenCommandBlock4S2C.TYPE, (p, ctx) -> CommandBlockScreen4.open(p));
+        e.register(Net4.StartUse4S2C.TYPE, (p, ctx) -> {
+            var player = net.minecraft.client.Minecraft.getInstance().player;
+            var hand = p.offhand() ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
+            if (player != null && !player.isUsingItem() && !player.getItemInHand(hand).isEmpty()) player.startUsingItem(hand);
+        });
         e.register(Net4.Impulse4S2C.TYPE, (p, ctx) -> Movement4.addImpulse(new Vec4(p.x(), p.y(), p.z(), p.w())));
     }
 

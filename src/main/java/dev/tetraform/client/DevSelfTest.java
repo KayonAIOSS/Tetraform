@@ -355,6 +355,88 @@ public final class DevSelfTest {
                 + (mc().gui.screen() == null ? "none" : mc().gui.screen().getClass().getSimpleName())));
     }
 
+    /** 0.3.10: drawing a bow while looking at a block, and swimming out of water onto a one-block bank. */
+    private static void buildBowWater() {
+        int py = 150;
+        step(0, () -> {
+            if (!mc().player.isAlive()) mc().player.respawn();
+        });
+        step(60, () -> serverHere((l, sp) -> {
+            if (l.dimension() != net.minecraft.world.level.Level.OVERWORLD) {
+                sp.teleport(sp.findRespawnPositionAndUseSpawnBlock(false, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING));
+            }
+        }));
+        step(140, () -> {
+            cmd("gamemode creative");
+            cmd("tp @s ~" + (300 + (int) (System.currentTimeMillis() % 400)) + " " + py + " ~ ~");
+        });
+        step(80, () -> {
+            Vec4 p = ClientState4.pos;
+            x = (int) Math.floor(p.x()); z = (int) Math.floor(p.z()); w = (int) Math.floor(p.w()); y = py;
+            cmd("time set day");
+            cmd("fill " + (x - 8) + " " + (py - 1) + " " + (z - 8) + " " + (w - 8) + " " + (x + 8) + " " + (py - 1) + " " + (z + 8) + " " + (w + 8) + " grass_block");
+            cmd("fill " + (x - 8) + " " + py + " " + (z - 8) + " " + (w - 8) + " " + (x + 8) + " " + (py + 5) + " " + (z + 8) + " " + (w + 8) + " air");
+            cmd("fill " + (x + 3) + " " + (py - 3) + " " + (z - 2) + " " + (w - 2) + " " + (x + 7) + " " + (py - 3) + " " + (z + 2) + " " + (w + 2) + " stone");
+            cmd("fill " + (x + 3) + " " + (py - 2) + " " + (z - 2) + " " + (w - 2) + " " + (x + 7) + " " + (py - 1) + " " + (z + 2) + " " + (w + 2) + " water");
+            cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 60 0");
+            cmd("clear @s");
+            // never fall to death if the platform isn't there yet
+            cmd("effect give @s slow_falling 600 0 true");
+            cmd("effect give @s resistance 600 4 true");
+        });
+        step(20, () -> {
+            boolean floor = !ClientState4.LEVEL.getBlock(new dev.tetraform.math.BlockPos4(x, py - 1, z, w)).isAir();
+            log("floor under the player: " + floor);
+            if (floor) cmd("gamemode survival");
+        });
+        step(20, () -> {
+            cmd("give @s bow");
+            cmd("give @s arrow 5");
+        });
+        step(20, () -> {
+            mc().player.getInventory().setSelectedSlot(0);
+            log("bow test: holding " + mc().player.getMainHandItem() + " target " + ClientState4.target);
+            mc().options.keyUse.setDown(true);
+            net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey());
+        });
+        step(10, () -> serverHere((l, sp) -> log("bow drawing: client using=" + mc().player.isUsingItem() + " server using=" + sp.isUsingItem())));
+        step(15, () -> countProjectiles("bow before release"));
+        step(5, () -> mc().options.keyUse.setDown(false));
+        step(1, () -> countProjectiles("bow 1 tick after release"));
+        step(4, () -> countProjectiles("bow 5 ticks after release"));
+        step(5, () -> serverHere((l, sp) -> log("after release: client using=" + mc().player.isUsingItem() + " arrows left " + sp.getInventory().countItem(net.minecraft.world.item.Items.ARROW)
+                + " arrows flying " + l.getEntitiesOfClass(net.minecraft.world.entity.projectile.arrow.AbstractArrow.class, sp.getBoundingBox().inflate(40)).size())));
+        // swim to the -x bank (straight view) and to the +w bank (view turned 90), holding forward and jump
+        swimOut("straight", () -> cmd("tp @s " + (x + 5.5) + " " + (py - 1.6) + " " + (z + 0.5) + " " + (w + 0.5) + " 90 0 0"), py, 0);
+        swimOut("turned", () -> cmd("tp @s " + (x + 5.5) + " " + (py - 1.6) + " " + (z + 0.5) + " " + (w + 0.5) + " 0 0 90"), py, 1);
+        step(20, () -> log("MARK done"));
+    }
+
+    private static void swimOut(String name, Runnable start, int py, int axis) {
+        step(10, start);
+        step(20, () -> {
+            log("swim " + name + " start " + ClientState4.pos);
+            mc().options.keyUp.setDown(true);
+            mc().options.keyJump.setDown(true);
+        });
+        for (int i = 0; i < 12; i++) step(5, () -> {
+            Vec4 p = ClientState4.pos;
+            log("swim " + name + " " + p);
+            // stop walking as soon as we're up on the bank, so we never wander off the platform
+            if (p.y() >= py - 0.01 && (axis == 0 ? p.x() < x + 3 : Math.abs(p.w() - (w + 0.5)) >= 2.8)) {
+                mc().options.keyUp.setDown(false);
+                mc().options.keyJump.setDown(false);
+            }
+        });
+        step(1, () -> {
+            mc().options.keyUp.setDown(false);
+            mc().options.keyJump.setDown(false);
+            Vec4 p = ClientState4.pos;
+            boolean out = p.y() >= py - 0.01 && (axis == 0 ? p.x() < x + 3 : Math.abs(p.w() - (w + 0.5)) >= 2.8);
+            log("swim " + name + " result: " + (out ? "OUT on the bank" : "still in the water") + " at " + p);
+        });
+    }
+
     /** Crafting table and chest menus stay open, straight and with the view turned; hitting faded mobs; animals and food. */
     private static void buildMenus() {
         int py = 150;
@@ -697,6 +779,10 @@ public final class DevSelfTest {
     private static void build() {
         if ("shaders".equals(System.getProperty("tetraform.selftest.mode"))) {
             buildShaders();
+            return;
+        }
+        if ("bowwater".equals(System.getProperty("tetraform.selftest.mode"))) {
+            buildBowWater();
             return;
         }
         if ("menus".equals(System.getProperty("tetraform.selftest.mode"))) {

@@ -666,7 +666,7 @@ public final class Behaviors4 {
         // Everything else is vanilla's own interaction, run in the block's W slice: block menus and buttons, beds,
         // flint and steel (nether portals), eyes of ender (end portals), hoes, bone meal, placement with vanilla
         // orientation, modded blocks and items, and NeoForge's RightClickBlock event for other mods.
-        if (!bucket && face.dw == 0 && vanillaUse(p, pos, face, fx, fy, fz)) return;
+        if (!bucket && vanillaUse(p, pos, face, fx, fy, fz)) return;
         // Buckets
         if (held.is(Items.WATER_BUCKET) || held.is(Items.LAVA_BUCKET)) {
             BlockPos4 target = s.canBeReplaced() ? pos : pos.relative(face);
@@ -709,12 +709,14 @@ public final class Behaviors4 {
     private boolean vanillaUse(ServerPlayer p, BlockPos4 pos, Direction4 face, float fx, float fy, float fz) {
         if (p.isUsingItem()) return true; // already eating, drawing a bow...
         var hit = new net.minecraft.world.phys.BlockHitResult(new net.minecraft.world.phys.Vec3(pos.x() + fx, pos.y() + fy, pos.z() + fz),
-                dir3(face), new net.minecraft.core.BlockPos(pos.x(), pos.y(), pos.z()), false);
+                dir3(face) == null ? Direction.UP : dir3(face), new net.minecraft.core.BlockPos(pos.x(), pos.y(), pos.z()), false);
+        boolean alongW = dir3(face) == null;
         boolean done = Access4.inSlice(world, pos.w() + 0.5, () -> {
             var level = world.serverLevel();
             for (InteractionHand hand : InteractionHand.values()) {
                 ItemStack stack = p.getItemInHand(hand);
-                var r = p.gameMode.useItemOn(p, level, stack, hand, hit);
+                // a face along W has no vanilla direction: only the item itself can be used (bows, food, pearls)
+                var r = alongW ? net.minecraft.world.InteractionResult.PASS : p.gameMode.useItemOn(p, level, stack, hand, hit);
                 if (r instanceof net.minecraft.world.InteractionResult.Success ok) {
                     if (ok.shouldSwing()) p.swingAndResetAttackStrength(hand, stack.getInteractAnimation(), ok.swingSource() != net.minecraft.world.InteractionResult.SwingSource.PREDICTED);
                     return true;
@@ -722,6 +724,10 @@ public final class Behaviors4 {
                 if (r instanceof net.minecraft.world.InteractionResult.Fail) return true;
                 if (!stack.isEmpty() && p.gameMode.useItem(p, level, stack, hand) instanceof net.minecraft.world.InteractionResult.Success ok) {
                     if (ok.shouldSwing()) p.swingAndResetAttackStrength(hand, stack.getInteractAnimation(), true);
+                    // drawing a bow, eating, raising a shield: the client has to know it is holding the use, or it
+                    // never sends the release (vanilla's client would have started it itself)
+                    if (p.isUsingItem()) net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(p,
+                            new Net4.StartUse4S2C(hand == InteractionHand.OFF_HAND));
                     return true;
                 }
             }

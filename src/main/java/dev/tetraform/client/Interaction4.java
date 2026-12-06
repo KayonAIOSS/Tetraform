@@ -188,7 +188,9 @@ public final class Interaction4 {
             event.setCanceled(true);
             if (useCooldown > 0) return;
             useCooldown = 4;
-            event.setSwingHand(true);
+            // items you hold the button for (bows, food, shields) don't swing, like vanilla; the server starts the use
+            var held = player.getItemInHand(event.getHand());
+            event.setSwingHand(held.getUseDuration(player) <= 0);
             send(Net4.ACTION_USE, hit.pos(), hit, -1);
         } else if (event.isPickBlock()) {
             event.setCanceled(true);

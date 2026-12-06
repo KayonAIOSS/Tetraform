@@ -96,6 +96,14 @@ public final class Net4 {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
+    /** The server started using the held item (a bow, food, a shield) from a right-click on a block: hold it here too. */
+    public record StartUse4S2C(boolean offhand) implements CustomPacketPayload {
+        public static final Type<StartUse4S2C> TYPE = typeOf("start_use");
+        public static final StreamCodec<RegistryFriendlyByteBuf, StartUse4S2C> CODEC = StreamCodec.of(
+                (buf, v) -> buf.writeBoolean(v.offhand), buf -> new StartUse4S2C(buf.readBoolean()));
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
     // ---------------------------------------------------------------- server-bound
 
     public record SetCommandBlock4C2S(long pos, String command, int mode, boolean trackOutput, boolean conditional, boolean auto) implements CustomPacketPayload {
@@ -191,6 +199,7 @@ public final class Net4 {
         r.playToClient(Teleport4S2C.TYPE, Teleport4S2C.CODEC);
         r.playToClient(Impulse4S2C.TYPE, Impulse4S2C.CODEC);
         r.playToClient(OpenCommandBlock4S2C.TYPE, OpenCommandBlock4S2C.CODEC);
+        r.playToClient(StartUse4S2C.TYPE, StartUse4S2C.CODEC);
         r.playToServer(SetCommandBlock4C2S.TYPE, SetCommandBlock4C2S.CODEC, (p, ctx) -> {
             if (ctx.player() instanceof ServerPlayer sp) ServerWorld4.handleSetCommandBlock(sp, p);
         });

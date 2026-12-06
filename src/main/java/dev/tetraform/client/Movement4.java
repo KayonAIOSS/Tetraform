@@ -152,6 +152,14 @@ public final class Movement4 {
         } else if (inFluid) {
             vy = vy * 0.8 - 0.02;
             vx *= 0.8; vz *= 0.8; vw *= 0.8;
+            // vanilla travelInFluid: swimming into a bank whose top is within reach pops you up and out
+            if (r.horizontalCollision() && !player.isSpectator()) {
+                double off = vy + 0.6 - d.y();
+                AABB4 moved = box.move(d.x(), d.y(), d.z(), d.w());
+                Physics4.Result up = Physics4.move(ClientState4.LEVEL, moved, new Vec4(0, off, 0, 0), 0, false, ClientState4.FRAME);
+                Vec4 feet = ClientState4.pos.add(0, off + 0.01, 0, 0);
+                if (Math.abs(up.delta().y() - off) < 1.0E-7 && !ClientState4.LEVEL.isFluidAt(feet)) vy = 0.3;
+            }
         } else {
             vy = (vy - 0.08) * 0.98;
             double hf = ground ? blockFriction * 0.91 : 0.91;
