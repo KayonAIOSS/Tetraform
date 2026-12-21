@@ -159,7 +159,7 @@ public final class Mobs4 {
                 ww = (int) Math.floor(pp.w() + r * Math.sin(th) * dist);
         Level4 l = w.level();
         if (!hostile && w.kind != dev.tetraform.Tetraform.Kind.OVERWORLD) return 0;
-        if (!l.isLoaded(x, z, ww)) return 0;
+        if (!w.isActive(x, z, ww)) return 0;
         int surface = l.heightAt(x, z, ww);
         // hostiles anywhere from bedrock to the surface (caves included), animals on the surface
         int y = hostile ? 1 + rnd.nextInt(Math.max(1, surface)) : surface;
@@ -170,7 +170,7 @@ public final class Mobs4 {
         for (int k = 0; k < n * 3 && spawned < n; k++) {
             int sx = x + (k == 0 ? 0 : rnd.nextInt(11) - 5), sz = z + (k == 0 ? 0 : rnd.nextInt(11) - 5),
                     sw = ww + (k == 0 ? 0 : rnd.nextInt(5) - 2);
-            if (!l.isLoaded(sx, sz, sw)) continue;
+            if (!w.isActive(sx, sz, sw)) continue;
             int sy = hostile ? findFloor(l, sx, y, sz, sw) : l.heightAt(sx, sz, sw);
             if (sy < 1 || !spot(w, sx, sy, sz, sw, hostile)) continue;
             Entity e = w.spawn(s.type, new Vec4(sx + 0.5, sy, sz + 0.5, sw + 0.5), EntitySpawnReason.NATURAL);

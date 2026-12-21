@@ -13,6 +13,11 @@ public final class Noise4 {
             {-1, 1, 0, 1}, {-1, 1, 0, -1}, {-1, -1, 0, 1}, {-1, -1, 0, -1},
             {1, 1, 1, 0}, {1, 1, -1, 0}, {1, -1, 1, 0}, {1, -1, -1, 0},
             {-1, 1, 1, 0}, {-1, 1, -1, 0}, {-1, -1, 1, 0}, {-1, -1, -1, 0}};
+    /** The same gradients in one flat array. */
+    private static final double[] GRAD = new double[128];
+    static {
+        for (int i = 0; i < 128; i++) GRAD[i] = GRAD4[i >> 2][i & 3];
+    }
     private static final double F4 = (Math.sqrt(5.0) - 1.0) / 4.0;
     private static final double G4 = (5.0 - Math.sqrt(5.0)) / 20.0;
 
@@ -38,8 +43,8 @@ public final class Noise4 {
         return x < xi ? xi - 1 : xi;
     }
 
-    private static double dot(int[] g, double x, double y, double z, double w) {
-        return g[0] * x + g[1] * y + g[2] * z + g[3] * w;
+    private static double dot(int g, double x, double y, double z, double w) {
+        return GRAD[g] * x + GRAD[g + 1] * y + GRAD[g + 2] * z + GRAD[g + 3] * w;
     }
 
     public double sample(double x, double y, double z, double w) {
@@ -64,15 +69,15 @@ public final class Noise4 {
         int ii = i & 255, jj = j & 255, kk = k & 255, ll = l & 255;
         double n = 0;
         double t0 = 0.6 - x0 * x0 - y0 * y0 - z0 * z0 - w0 * w0;
-        if (t0 > 0) { t0 *= t0; n += t0 * t0 * dot(GRAD4[perm[ii + perm[jj + perm[kk + perm[ll]]]] & 31], x0, y0, z0, w0); }
+        if (t0 > 0) { t0 *= t0; n += t0 * t0 * dot((perm[ii + perm[jj + perm[kk + perm[ll]]]] & 31) << 2, x0, y0, z0, w0); }
         double t1 = 0.6 - x1 * x1 - y1 * y1 - z1 * z1 - w1 * w1;
-        if (t1 > 0) { t1 *= t1; n += t1 * t1 * dot(GRAD4[perm[ii + i1 + perm[jj + j1 + perm[kk + k1 + perm[ll + l1]]]] & 31], x1, y1, z1, w1); }
+        if (t1 > 0) { t1 *= t1; n += t1 * t1 * dot((perm[ii + i1 + perm[jj + j1 + perm[kk + k1 + perm[ll + l1]]]] & 31) << 2, x1, y1, z1, w1); }
         double t2 = 0.6 - x2 * x2 - y2 * y2 - z2 * z2 - w2 * w2;
-        if (t2 > 0) { t2 *= t2; n += t2 * t2 * dot(GRAD4[perm[ii + i2 + perm[jj + j2 + perm[kk + k2 + perm[ll + l2]]]] & 31], x2, y2, z2, w2); }
+        if (t2 > 0) { t2 *= t2; n += t2 * t2 * dot((perm[ii + i2 + perm[jj + j2 + perm[kk + k2 + perm[ll + l2]]]] & 31) << 2, x2, y2, z2, w2); }
         double t3 = 0.6 - x3 * x3 - y3 * y3 - z3 * z3 - w3 * w3;
-        if (t3 > 0) { t3 *= t3; n += t3 * t3 * dot(GRAD4[perm[ii + i3 + perm[jj + j3 + perm[kk + k3 + perm[ll + l3]]]] & 31], x3, y3, z3, w3); }
+        if (t3 > 0) { t3 *= t3; n += t3 * t3 * dot((perm[ii + i3 + perm[jj + j3 + perm[kk + k3 + perm[ll + l3]]]] & 31) << 2, x3, y3, z3, w3); }
         double t4 = 0.6 - x4 * x4 - y4 * y4 - z4 * z4 - w4 * w4;
-        if (t4 > 0) { t4 *= t4; n += t4 * t4 * dot(GRAD4[perm[ii + 1 + perm[jj + 1 + perm[kk + 1 + perm[ll + 1]]]] & 31], x4, y4, z4, w4); }
+        if (t4 > 0) { t4 *= t4; n += t4 * t4 * dot((perm[ii + 1 + perm[jj + 1 + perm[kk + 1 + perm[ll + 1]]]] & 31) << 2, x4, y4, z4, w4); }
         return 27.0 * n;
     }
 

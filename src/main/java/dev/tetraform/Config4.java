@@ -6,6 +6,7 @@ public final class Config4 {
     public static final ModConfigSpec SPEC;
     public static final ModConfigSpec.IntValue VIEW_RADIUS;
     public static final ModConfigSpec.IntValue PHYSICS_RADIUS;
+    public static final ModConfigSpec.IntValue READY_RADIUS;
     public static final ModConfigSpec.IntValue COLUMNS_PER_TICK;
     public static final ModConfigSpec.IntValue GEN_THREADS;
     public static final ModConfigSpec.IntValue HOSTILE_CAP;
@@ -19,11 +20,14 @@ public final class Config4 {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
         b.push("world");
         VIEW_RADIUS = b.comment("Radius, in 16^4 columns, of the visible slice that is streamed to each player.").defineInRange("sliceRadius", 8, 2, 16);
-        PHYSICS_RADIUS = b.comment("Radius, in columns, of the full 4D neighbourhood preloaded around each player in every direction",
-                "(x, z and w). Larger values use more memory (about 100 KB per column, (2r+1)^3 columns) but make rotating",
-                "into W and strafing along W instant instead of waiting for terrain to stream. 3 suits 8+ GB; 4 suits 16 GB.")
+        PHYSICS_RADIUS = b.comment("Radius, in columns, of the full 4D neighbourhood around each player where the world is active",
+                "in every direction (x, z and w): mobs spawn, crops grow, machines run. The visible slice is always active.")
                 .defineInRange("preloadRadius", 3, 1, 6);
-        COLUMNS_PER_TICK = b.comment("Maximum columns sent to one player per tick.").defineInRange("columnSendRate", 12, 1, 64);
+        READY_RADIUS = b.comment("Radius, in columns, of the 4D ball of terrain kept loaded around each player so that turning into W",
+                "never has to wait for it. 0 picks it from the memory given to the game: 5 (about 500 columns) at 8 GB,",
+                "8 (about 2100, every angle completely) at 16 GB.")
+                .defineInRange("readyRadius", 0, 0, 12);
+        COLUMNS_PER_TICK = b.comment("Maximum columns sent to one player over a network per tick (singleplayer has no limit).").defineInRange("columnSendRate", 12, 1, 64);
         GEN_THREADS = b.comment("Worker threads for 4D terrain generation and disk IO (0 = automatic).").defineInRange("genThreads", 0, 0, 32);
         b.pop();
         b.push("mobs");
@@ -41,6 +45,15 @@ public final class Config4 {
                 "every 4th past 96. Keeps big 4D mob counts affordable.").define("throttleFarMobs", true);
         b.pop();
         SPEC = b.build();
+    }
+
+    /** {@link #READY_RADIUS}, or its automatic value. A dedicated server serves many players over a network, so it stays modest. */
+    public static int readyRadius(boolean dedicated) {
+        int r = READY_RADIUS.get();
+        if (r > 0) return r;
+        double gb = Runtime.getRuntime().maxMemory() / (double) (1L << 30);
+        int auto = gb < 5 ? 3 : gb < 7 ? 4 : gb < 10 ? 5 : gb < 12 ? 6 : gb < 14 ? 7 : Math.max(8, VIEW_RADIUS.get());
+        return dedicated ? Math.min(auto, 5) : auto;
     }
 
     private Config4() {}

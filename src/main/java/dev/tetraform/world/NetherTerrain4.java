@@ -84,6 +84,28 @@ final class NetherTerrain4 {
         return g;
     }
 
+    private static final BlockState[] PALETTE = {Level4.AIR, NETHERRACK, LAVA, BEDROCK, QUARTZ, NETHER_GOLD, DEBRIS, BASALT, BLACKSTONE};
+
+    private static int id(BlockState s) {
+        for (int i = 1; i < PALETTE.length; i++) if (PALETTE[i] == s) return i;
+        throw new IllegalArgumentException(s.toString());
+    }
+
+    /** Is the interpolated density above zero? Too close to call, the original formula decides (saved worlds match it). */
+    private static boolean solid(float[] g, float d, int lx, int y, int lz, int lw) {
+        return Math.abs(d) < 1.0E-4f ? density(g, lx, y, lz, lw) > 0 : d > 0;
+    }
+
+    private static float densityPlane(float[] g, int lx, int iy, int lz, int lw) {
+        int i = ((iy * GN + lw / G) * GN + lz / G) * GN + lx / G;
+        float fx = (lx % G) / (float) G, fz = (lz % G) / (float) G, fw = (lw % G) / (float) G;
+        int z = GN, w = GN * GN;
+        float a = g[i] + (g[i + 1] - g[i]) * fx, b = g[i + z] + (g[i + z + 1] - g[i + z]) * fx;
+        float c = g[i + w] + (g[i + w + 1] - g[i + w]) * fx, d = g[i + w + z] + (g[i + w + z + 1] - g[i + w + z]) * fx;
+        float e = a + (b - a) * fz, f = c + (d - c) * fz;
+        return e + (f - e) * fw;
+    }
+
     private static float density(float[] g, int lx, int y, int lz, int lw) {
         int ix = lx / G, iz = lz / G, iw = lw / G, iy = Math.min(y / GY, GNY - 2);
         float fx = (lx % G) / (float) G, fz = (lz % G) / (float) G, fw = (lw % G) / (float) G, fy = (y - iy * GY) / (float) GY;
@@ -122,22 +144,33 @@ final class NetherTerrain4 {
         int bx = cx << 4, bz = cz << 4, bw = cw << 4;
         float[] g = densityGrid(bx, bz, bw);
         Biome[] biomes = new Biome[4096];
+        GenBuffer4 buf = GenBuffer4.take(PALETTE);
         for (int lw = 0; lw < 16; lw++) for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
             int x = bx + lx, z = bz + lz, w = bw + lw;
             Biome b = biome(x, z, w);
             biomes[(lw << 8) | (lz << 4) | lx] = b;
             BlockState stone = b == Biome.DELTAS ? (detail.sample(x / 9.0, 0, z / 9.0, w / 9.0) > 0 ? BASALT : BLACKSTONE) : NETHERRACK;
+            int planes = -1;
+            float lo = 0, hi = 0;
             for (int y = 0; y <= ROOF; y++) {
+                // going up, only y changes: one straight line between two grid layers at a time
+                int iy = Math.min(y / GY, GNY - 2);
+                if (iy != planes) {
+                    lo = planes == iy - 1 && planes >= 0 ? hi : densityPlane(g, lx, iy, lz, lw);
+                    hi = densityPlane(g, lx, iy + 1, lz, lw);
+                    planes = iy;
+                }
                 BlockState s;
                 if (y == 0 || y == ROOF) s = BEDROCK;
                 else if (y < 5 && rand(x, y, z, w) < (5 - y) / 5.0) s = BEDROCK;
                 else if (y > ROOF - 5 && rand(x, y, z, w) < (y - (ROOF - 5)) / 5.0) s = BEDROCK;
-                else if (density(g, lx, y, lz, lw) > 0) s = ore(stone, x, y, z, w);
+                else if (solid(g, lo + (hi - lo) * ((y - iy * GY) / (float) GY), lx, y, lz, lw)) s = ore(stone, x, y, z, w);
                 else if (y <= LAVA_LEVEL) s = LAVA;
                 else continue;
-                col.setRaw(lx, y, lz, lw, s);
+                buf.set(lx, y, lz, lw, id(s));
             }
         }
+        buf.flush(col);
         // surfaces: biome floors and plants, glowstone under the ceilings, magma by the lava sea
         for (int lw = 0; lw < 16; lw++) for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
             int x = bx + lx, z = bz + lz, w = bw + lw;

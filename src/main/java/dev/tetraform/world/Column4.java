@@ -20,11 +20,26 @@ public final class Column4 {
     private final short[] heightmap = new short[4096];
     private volatile boolean dirty;
     public volatile long lastAccess;
+    /** The client's derived data for this column (panels, light); see {@code dev.tetraform.client.render.ColumnMesh}. */
+    public volatile Object clientData;
+    /**
+     * Server side: false while the column is only loaded so it can be seen. Its mobs, block entities and fluids start,
+     * and it gets saved, once a player's slice or surroundings reach it.
+     */
+    public boolean active;
 
     public Column4(int cx, int cz, int cw) {
         this.cx = cx;
         this.cz = cz;
         this.cw = cw;
+    }
+
+    /** A copy that shares block data with this column until either changes. */
+    public Column4 snapshot() {
+        Column4 c = new Column4(cx, cz, cw);
+        for (int i = 0; i < SECTIONS; i++) if (sections[i] != null && !sections[i].isEmpty()) c.sections[i] = sections[i].snapshot();
+        System.arraycopy(heightmap, 0, c.heightmap, 0, heightmap.length);
+        return c;
     }
 
     public static long key(int cx, int cz, int cw) {
@@ -93,15 +108,27 @@ public final class Column4 {
     }
 
     public void recomputeHeightmap() {
-        for (int lw = 0; lw < 16; lw++) for (int lz = 0; lz < 16; lz++) for (int lx = 0; lx < 16; lx++) {
-            int y = HEIGHT - 1;
-            while (y >= 0) {
-                Section4 s = sections[y >> 4];
-                if (s == null || s.isEmpty()) { y = (y & ~15) - 1; continue; }
-                if (BlockShapes4.blocksSky(s.get(lx, y & 15, lz, lw))) break;
-                y--;
+        // top down, sixteen x at a time: a bit row holds the columns that haven't met a block yet
+        java.util.Arrays.fill(heightmap, (short) 0);
+        short[] open = new short[256];
+        java.util.Arrays.fill(open, (short) -1);
+        int left = 256;
+        for (int sy = SECTIONS - 1; sy >= 0 && left > 0; sy--) {
+            Section4 s = sections[sy];
+            if (s == null || s.isEmpty()) continue;
+            short[] rows = s.classify(st -> BlockShapes4.blocksSky(st) ? 1 : 0, 1)[0];
+            if (rows == null) continue;
+            for (int wz = 0; wz < 256; wz++) {
+                int o = open[wz] & 0xFFFF;
+                if (o == 0) continue;
+                for (int y = 15; y >= 0 && o != 0; y--) {
+                    int hit = o & rows[(wz & 0xF0) << 4 | y << 4 | wz & 15];
+                    o &= ~hit;
+                    for (; hit != 0; hit &= hit - 1) heightmap[wz << 4 | Integer.numberOfTrailingZeros(hit)] = (short) (sy * 16 + y + 1);
+                }
+                open[wz] = (short) o;
+                if (o == 0) left--;
             }
-            heightmap[(lw << 8) | (lz << 4) | lx] = (short) (y + 1);
         }
     }
 

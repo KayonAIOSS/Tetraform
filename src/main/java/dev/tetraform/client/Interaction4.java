@@ -129,7 +129,6 @@ public final class Interaction4 {
         if (cell != null && !old.isAir() && mc.level != null) mc.level.addDestroyBlockEffect(cell, old);
         hitSoundTicks = 0;
         ClientState4.LEVEL.setClient(p, Level4.AIR);
-        SliceManager.markBlock(p);
     }
 
     private static void send(byte action, BlockPos4 p, Level4.Hit hit, int entity) {

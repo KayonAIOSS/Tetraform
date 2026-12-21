@@ -32,6 +32,8 @@ public final class Section4 {
     }
 
     private volatile Storage storage;
+    /** The storage is also used by a {@link #snapshot}: copy it before the next write. */
+    private boolean shared;
     private int nonAir;
     private int opaque;
     private int emitters;
@@ -45,6 +47,20 @@ public final class Section4 {
         nonAir = fill.isAir() ? 0 : VOLUME;
         opaque = fill.canOcclude() ? VOLUME : 0;
         emitters = fill.getLightEmission() > 0 ? VOLUME : 0;
+    }
+
+    /** An independent copy that costs nothing until one of the two changes (they share the data until then). */
+    public synchronized Section4 snapshot() {
+        Section4 s = new Section4(storage);
+        s.nonAir = nonAir;
+        s.opaque = opaque;
+        s.emitters = emitters;
+        s.shared = shared = true;
+        return s;
+    }
+
+    private Section4(Storage storage) {
+        this.storage = storage;
     }
 
     public static int index(int x, int y, int z, int w) {
@@ -66,6 +82,55 @@ public final class Section4 {
 
     public boolean isEmpty() { return nonAir == 0; }
 
+    /**
+     * Sorts every voxel into bit rows: bit x of {@code out[c][(w << 8) | (y << 4) | z]} is set when the block's
+     * class mask has bit c. Works on whole 64-bit words, and a word equal to the last one is copied, so a typical
+     * 65,536-voxel section takes tens of microseconds. {@code out[c]} is left null if no block has class c.
+     */
+    public short[][] classify(java.util.function.ToIntFunction<BlockState> classes, int count) {
+        Storage s = storage;
+        short[][] out = new short[count][];
+        int[] cls = new int[s.paletteSize];
+        int any = 0;
+        for (int i = 0; i < cls.length; i++) any |= cls[i] = classes.applyAsInt(s.palette[i]);
+        for (int c = 0; c < count; c++) if ((any >> c & 1) != 0) out[c] = new short[VOLUME >> 4];
+        if (any == 0) return out;
+        if (s.bits == 0) {
+            for (int c = 0; c < count; c++) if (out[c] != null) Arrays.fill(out[c], (short) -1);
+            return out;
+        }
+        int bits = s.bits, perLong = 64 / bits;
+        long idMask = (1L << bits) - 1;
+        long[] acc = new long[count];
+        long prev = 0;
+        boolean have = false;
+        for (int li = 0, base = 0; base < VOLUME; li++, base += perLong) {
+            long word = s.data[li];
+            if (!have || word != prev) {
+                Arrays.fill(acc, 0);
+                long wd = word;
+                for (int i = 0; i < perLong; i++, wd >>>= bits) {
+                    int id = (int) (wd & idMask);
+                    int m = id < cls.length ? cls[id] : cls[0];
+                    while (m != 0) {
+                        int c = Integer.numberOfTrailingZeros(m);
+                        m &= m - 1;
+                        acc[c] |= 1L << i;
+                    }
+                }
+                prev = word;
+                have = true;
+            }
+            for (int c = 0; c < count; c++) {
+                long a = acc[c];
+                if (a == 0) continue;
+                // perLong is 32, 16, 8 or 4 voxels, so a word never straddles a row boundary unevenly
+                for (int i = 0; i < perLong; i += 16) out[c][(base + i) >> 4] |= (short) ((a >>> i & 0xFFFF) << ((base + i) & 15));
+            }
+        }
+        return out;
+    }
+
     /** Cheap palette check: could any block in this section match? */
     public boolean paletteAny(java.util.function.Predicate<BlockState> test) {
         Storage st = storage;
@@ -84,6 +149,10 @@ public final class Section4 {
         Storage s = storage;
         BlockState old = get(idx);
         if (old == state) return old;
+        if (shared) {
+            storage = s = new Storage(s.palette.clone(), s.paletteSize, s.bits, s.data == null ? null : s.data.clone());
+            shared = false;
+        }
         int id = -1;
         for (int i = 0; i < s.paletteSize; i++) {
             if (s.palette[i] == state) { id = i; break; }
@@ -130,9 +199,39 @@ public final class Section4 {
     /** Fills a whole section quickly (used by worldgen). */
     public void fillUniform(BlockState state) {
         storage = new Storage(new BlockState[]{state}, 1, 0, null);
+        shared = false;
         nonAir = state.isAir() ? 0 : VOLUME;
         opaque = state.canOcclude() ? VOLUME : 0;
         emitters = state.getLightEmission() > 0 ? VOLUME : 0;
+    }
+
+    /** Packs 65,536 palette ids (id 0 is air) starting at {@code off}; null if they are all air. */
+    static Section4 pack(byte[] ids, int off, BlockState[] states, int n) {
+        int[] count = new int[n];
+        for (int i = 0; i < VOLUME; i++) count[ids[off + i]]++;
+        if (count[0] == VOLUME) return null;
+        int used = 0;
+        long[] local = new long[n];
+        BlockState[] pal = new BlockState[Math.max(4, n + 2)];
+        // air first, so it keeps the all-zero bit pattern
+        for (int i = 0; i < n; i++) if (count[i] > 0 || i == 0) {
+            local[i] = used;
+            pal[used++] = states[i];
+        }
+        int bits = used <= 4 ? 2 : used <= 16 ? 4 : 8, per = 64 / bits;
+        long[] data = new long[VOLUME / per];
+        for (int li = 0, p = off; li < data.length; li++) {
+            long word = 0;
+            for (int s = 0; s < 64; s += bits) word |= local[ids[p++]] << s;
+            data[li] = word;
+        }
+        Section4 sec = new Section4(new Storage(pal, used, bits, data));
+        for (int i = 0; i < n; i++) if (count[i] > 0) {
+            if (!states[i].isAir()) sec.nonAir += count[i];
+            if (states[i].canOcclude()) sec.opaque += count[i];
+            if (states[i].getLightEmission() > 0) sec.emitters += count[i];
+        }
+        return sec;
     }
 
     // ---- serialization: palette as global state ids, then packed data ----
@@ -174,9 +273,15 @@ public final class Section4 {
         } else {
             int per = 64 / s.bits;
             long mask = (1L << s.bits) - 1;
-            for (int i = 0; i < VOLUME; i++) {
-                int id = (int) ((s.data[i / per] >>> ((i % per) * s.bits)) & mask);
-                if (id < counts.length) counts[id]++;
+            // runs of equal words (solid rock, open air) are counted once
+            for (int li = 0, n = s.data.length; li < n; ) {
+                long word = s.data[li], wd = word;
+                int from = li++;
+                while (li < n && s.data[li] == word) li++;
+                for (int i = 0; i < per; i++, wd >>>= s.bits) {
+                    int id = (int) (wd & mask);
+                    if (id < counts.length) counts[id] += li - from;
+                }
             }
         }
         for (int i = 0; i < s.paletteSize; i++) {

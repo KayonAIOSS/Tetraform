@@ -1,0 +1,15 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.tetraform.mixin.sodium",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "ChunkVertexConsumer4Mixin",
+    "LevelSlice4Mixin",
+    "ChunkMeshing4Mixin",
+    "RenderSectionManager4Mixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

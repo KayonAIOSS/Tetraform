@@ -49,7 +49,6 @@ public final class ServerWorld4 {
     private final RandomSource random = RandomSource.create();
 
     private final Map<Long, CompletableFuture<Column4>> loading = new HashMap<>();
-    private final Map<Long, Long> lastNeeded = new HashMap<>();
     private final Map<UUID, Tracker> trackers = new HashMap<>();
     private final Map<Long, BlockEntities4.BE4> blockEntities = new HashMap<>();
     private final Set<Long> changedBlocks = new LinkedHashSet<>();
@@ -68,7 +67,9 @@ public final class ServerWorld4 {
 
     private static final class Tracker {
         final Set<Long> sent = new HashSet<>();
-        List<Long> needed = List.of();
+        /** Columns the player should have, most urgent first; the first activeCount are {@link Column4#active}. */
+        long[] needed = new long[0];
+        int activeCount, ready;
         Set<Long> neededSet = Set.of();
         Vec4 lastComputePos;
         double[] lastFrame;
@@ -144,6 +145,7 @@ public final class ServerWorld4 {
 
     public static void shutdown() {
         for (ServerWorld4 w : INSTANCES.values()) w.close();
+        Net4.ColumnS2C.clearHandover();
         INSTANCES.clear();
     }
 
@@ -317,6 +319,15 @@ public final class ServerWorld4 {
         return dir.resolve("c." + Column4.keyX(key) + "." + Column4.keyZ(key) + "." + Column4.keyW(key) + ".t4");
     }
 
+    /** Time spent generating terrain and how many columns that made (self-test output). */
+    public static final java.util.concurrent.atomic.LongAdder GEN_NANOS = new java.util.concurrent.atomic.LongAdder(), GEN_COUNT = new java.util.concurrent.atomic.LongAdder();
+
+    /** Is this block in a column where the world runs, not one that is only loaded to be looked at? */
+    public boolean isActive(int x, int z, int w) {
+        Column4 c = level4.getColumnAt(x, z, w);
+        return c != null && c.active;
+    }
+
     private Column4 loadOrGenerate(int cx, int cz, int cw) {
         long key = Column4.key(cx, cz, cw);
         Path f = columnFile(key);
@@ -329,7 +340,11 @@ public final class ServerWorld4 {
                 Tetraform.LOGGER.error("Corrupt 4D column {}, regenerating", f, e);
             }
         }
-        return generator.generate(cx, cz, cw);
+        long t0 = System.nanoTime();
+        Column4 c = generator.generate(cx, cz, cw);
+        GEN_NANOS.add(System.nanoTime() - t0);
+        GEN_COUNT.increment();
+        return c;
     }
 
     /** Synchronously loads a column (used for spawn and teleports). */
@@ -340,12 +355,19 @@ public final class ServerWorld4 {
         CompletableFuture<Column4> f = loading.remove(key);
         c = f != null ? f.join() : loadOrGenerate(cx, cz, cw);
         level4.columns.put(key, c);
-        loadBlockEntities(c);
         indexPortals(c, true);
+        c.lastAccess = tick;
+        activate(c);
+        return c;
+    }
+
+    /** A column that was only there to be seen joins the running world: block entities, fluids, villagers and animals. */
+    private void activate(Column4 c) {
+        if (c.active) return;
+        c.active = true;
+        loadBlockEntities(c);
         resumeFluids(c);
         spawnPending(c);
-        lastNeeded.put(key, tick);
-        return c;
     }
 
     /** Spawns a newly generated column's structure entities (villagers, animals) exactly once. */
@@ -403,12 +425,8 @@ public final class ServerWorld4 {
             it.remove();
             try {
                 Column4 c = e.getValue().join();
-                if (level4.columns.putIfAbsent(e.getKey(), c) == null) {
-                    loadBlockEntities(c);
-                    indexPortals(c, true);
-                    resumeFluids(c);
-                    spawnPending(c);
-                }
+                c.lastAccess = tick;
+                if (level4.columns.putIfAbsent(e.getKey(), c) == null) indexPortals(c, true);
             } catch (Exception ex) {
                 Tetraform.LOGGER.error("4D column generation failed", ex);
             }
@@ -426,29 +444,34 @@ public final class ServerWorld4 {
             t.lastFrame = fr;
             computeNeeded(t, pos, st.frame);
         }
-        for (long k : t.needed) lastNeeded.put(k, tick);
-        int budget = Config4.COLUMNS_PER_TICK.get();
-        for (long k : t.needed) {
-            if (budget <= 0) break;
-            if (t.sent.contains(k)) continue;
+        // singleplayer hands columns over as they are, so only the client's own bookkeeping limits the pace
+        boolean local = p.connection.getConnection().isMemoryConnection();
+        int budget = local ? 512 : Config4.COLUMNS_PER_TICK.get();
+        long[] needed = t.needed;
+        for (int i = 0; i < needed.length; i++) {
+            long k = needed[i];
+            boolean act = i < t.activeCount;
             Column4 c = level4.columns.get(k);
             if (c == null) {
-                request(k);
+                // terrain that is only for looking at never fills the queue ahead of terrain you are about to see
+                if (act || loading.size() < 48) request(k);
                 continue;
             }
-            PacketDistributor.sendToPlayer(p, new Net4.ColumnS2C(c.toBytes()));
-            t.sent.add(k);
+            c.lastAccess = tick;
+            if (act && !c.active) activate(c);
+            if (budget <= 0 || !t.sent.add(k)) continue;
+            PacketDistributor.sendToPlayer(p, new Net4.ColumnS2C(c.snapshot(), null, local));
             budget--;
         }
         // Unload columns well outside the needed set.
         if (tick % 20 == 0) {
             List<Long> drop = new ArrayList<>();
-            int vr = Config4.VIEW_RADIUS.get() + 2;
+            int vr = Math.max(Config4.VIEW_RADIUS.get(), t.ready) + 2, keep = (t.ready + 2) * (t.ready + 2);
             int pcx = (int) Math.floor(pos.x()) >> 4, pcz = (int) Math.floor(pos.z()) >> 4, pcw = (int) Math.floor(pos.w()) >> 4;
             for (long k : t.sent) {
                 if (t.neededSet.contains(k)) continue;
                 int dx = Math.abs(Column4.keyX(k) - pcx), dz = Math.abs(Column4.keyZ(k) - pcz), dw = Math.abs(Column4.keyW(k) - pcw);
-                if (dx > vr || dz > vr || dw > vr || !nearSlice(k, st.frame, st.frame.depthOf(pos), 2.0)) drop.add(k);
+                if (dx > vr || dz > vr || dw > vr || dx * dx + dz * dz + dw * dw > keep && !nearSlice(k, st.frame, st.frame.depthOf(pos), 2.0)) drop.add(k);
             }
             if (!drop.isEmpty()) {
                 drop.forEach(t.sent::remove);
@@ -467,24 +490,30 @@ public final class ServerWorld4 {
     private void computeNeeded(Tracker t, Vec4 pos, SliceFrame frame) {
         int vr = Config4.VIEW_RADIUS.get();
         int pr = Config4.PHYSICS_RADIUS.get();
+        int rr = t.ready = Config4.readyRadius(server.isDedicatedServer()), max = Math.max(Math.max(vr, pr), rr);
         int pcx = (int) Math.floor(pos.x()) >> 4, pcz = (int) Math.floor(pos.z()) >> 4, pcw = (int) Math.floor(pos.w()) >> 4;
         double depth = frame.depthOf(pos);
-        record Cand(long key, double dist) {}
+        record Cand(long key, double order) {}
         List<Cand> list = new ArrayList<>();
-        for (int dw = -vr; dw <= vr; dw++) for (int dz = -vr; dz <= vr; dz++) for (int dx = -vr; dx <= vr; dx++) {
+        int active = 0;
+        for (int dw = -max; dw <= max; dw++) for (int dz = -max; dz <= max; dz++) for (int dx = -max; dx <= max; dx++) {
             long k = Column4.key(pcx + dx, pcz + dz, pcw + dw);
+            int d = dx * dx + dz * dz + dw * dw;
             boolean near = Math.abs(dx) <= pr && Math.abs(dz) <= pr && Math.abs(dw) <= pr;
-            if (!near) {
-                if (!nearSlice(k, frame, depth, 1.0)) continue;
-                if (dx * dx + dz * dz + dw * dw > (vr + 0.5) * (vr + 0.5)) continue;
+            // around you, then the slice, then what the four snap views would show, then everything else
+            if (near || d <= (vr + 0.5) * (vr + 0.5) && nearSlice(k, frame, depth, 1.0)) {
+                list.add(new Cand(k, near ? -1 : d));
+                active++;
+            } else if (d <= (rr + 0.5) * (rr + 0.5)) {
+                list.add(new Cand(k, (dz == 0 || dw == 0 ? 1000 : 2000) + d));
             }
-            list.add(new Cand(k, near ? -1 : dx * dx + dz * dz + dw * dw));
         }
-        list.sort(Comparator.comparingDouble(Cand::dist));
-        List<Long> keys = new ArrayList<>(list.size());
-        for (Cand c : list) keys.add(c.key);
-        t.needed = keys;
-        t.neededSet = new HashSet<>(keys);
+        list.sort(Comparator.comparingDouble(Cand::order));
+        t.activeCount = active;
+        t.needed = new long[list.size()];
+        for (int i = 0; i < t.needed.length; i++) t.needed[i] = list.get(i).key;
+        t.neededSet = new HashSet<>(list.size() * 2);
+        for (Cand c : list) t.neededSet.add(c.key);
     }
 
     // ------------------------------------------------------------------ blocks
@@ -497,6 +526,7 @@ public final class ServerWorld4 {
         if (p.y() < 0 || p.y() >= Column4.HEIGHT) return false;
         Column4 c = level4.getColumnAt(p.x(), p.z(), p.w());
         if (c == null) return false;
+        if (!c.active) activate(c);
         BlockState old = c.set(p.x() & 15, p.y(), p.z() & 15, p.w() & 15, state);
         if (old == state) return false;
         changedBlocks.add(p.asLong());
@@ -734,6 +764,11 @@ public final class ServerWorld4 {
         BlockEntities4.BE4 be = blockEntities.get(p.asLong());
         if (be == null && BlockEntities4.needsEntity(getBlock(p))) {
             Column4 c = level4.getColumnAt(p.x(), p.z(), p.w());
+            if (c != null && !c.active) {
+                activate(c);
+                be = blockEntities.get(p.asLong());
+                if (be != null) return be;
+            }
             if (c != null) {
                 be = BlockEntities4.create(p, getBlock(p), level);
                 attach(be, c);
@@ -746,6 +781,7 @@ public final class ServerWorld4 {
     public void putVanillaBlockEntity(BlockPos4 p, net.minecraft.world.level.block.entity.BlockEntity be) {
         Column4 c = level4.getColumnAt(p.x(), p.z(), p.w());
         if (c == null) return;
+        if (!c.active) activate(c);
         be.setLevel(level);
         attach(new BlockEntities4.Vanilla4(p, be), c);
     }
@@ -869,6 +905,7 @@ public final class ServerWorld4 {
         for (Column4 c : level4.columns.values()) {
             double cx = c.cx * 16 + 8, cz = c.cz * 16 + 8, cw = c.cw * 16 + 8;
             boolean close = false;
+            if (!c.active) continue;
             for (Vec4 p : near) {
                 double dx = p.x() - cx, dz = p.z() - cz, dw = p.w() - cw;
                 if (dx * dx + dz * dz + dw * dw < 72 * 72) { close = true; break; }
@@ -1222,20 +1259,18 @@ public final class ServerWorld4 {
         Iterator<Map.Entry<Long, Column4>> it = level4.columns.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<Long, Column4> e = it.next();
-            Long last = lastNeeded.get(e.getKey());
-            if (last != null && tick - last < 600) continue;
+            if (tick - e.getValue().lastAccess < 600) continue;
             saveColumn(e.getValue(), false);
             Column4 uc = e.getValue();
             blockEntities.values().removeIf(be -> be.pos.x() >> 4 == uc.cx && be.pos.z() >> 4 == uc.cz && be.pos.w() >> 4 == uc.cw);
             it.remove();
-            lastNeeded.remove(e.getKey());
             emitterCache.remove(e.getKey());
             indexPortals(uc, false);
         }
     }
 
     private void saveColumn(Column4 c, boolean sync) {
-        if (!c.isDirty() && !hasVanillaEntities(c)) return;
+        if (!c.active || !c.isDirty() && !hasVanillaEntities(c)) return; // untouched terrain is generated again instead
         c.setDirty(false);
         byte[] data = c.toBytes();
         Path f = columnFile(c.key());

@@ -55,9 +55,14 @@ neoForge {
     }
 }
 
+// outlines of the few Sodium and Iris classes the mod talks to; only for compiling, never shipped
+sourceSets { stubs }
+neoForge.addModdingDependenciesTo(sourceSets.stubs)
+
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 dependencies {
+    compileOnly sourceSets.stubs.output
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }

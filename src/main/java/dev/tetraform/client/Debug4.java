@@ -1,6 +1,5 @@
 package dev.tetraform.client;
 
-import dev.tetraform.client.render.SliceMesher;
 import dev.tetraform.math.BlockPos4;
 import dev.tetraform.math.Vec4;
 import dev.tetraform.world.Column4;
@@ -56,8 +55,9 @@ public final class Debug4 {
         lines.add(String.format(Locale.ROOT, "Slice: zw %.1f° normal (%.3f, %.3f, %.3f, %.3f) depth %.3f",
                 Math.toDegrees(ClientState4.zw), n.x() + 0.0, n.y() + 0.0, n.z() + 0.0, n.w() + 0.0, ClientState4.FRAME.depthOf(p) + 0.0));
         lines.add(mc.level.dimension().identifier() + " (4D) Columns: " + ClientState4.LEVEL.columns().size());
-        lines.add(String.format(Locale.ROOT, "Mesh cache: %d cells, %.1f MB, %d queued", dev.tetraform.client.render.MeshCache.size(),
-                dev.tetraform.client.render.MeshCache.usedBytes() / 1048576.0, dev.tetraform.client.render.MeshWorkers.queued()));
+        lines.add(String.format(Locale.ROOT, "Terrain ready for any angle: %.0f / %.0f MB, %d sections to go",
+                dev.tetraform.client.render.ColumnMesh.BYTES.get() / 1048576.0, dev.tetraform.client.render.PanelWarmer.limit() / 1048576.0,
+                dev.tetraform.client.render.PanelWarmer.queued()));
         int total = 0, inSlice = 0;
         net.minecraft.world.entity.Entity near = null;
         double nd = Double.MAX_VALUE;
@@ -140,13 +140,7 @@ public final class Debug4 {
     public static void light(DebugScreenDisplayer d) {
         BlockPos4 b = pos().add(0, 0.5, 0, 0).toBlockPos();
         ClientLevel4 l = ClientState4.LEVEL;
-        int sky = SliceMesher.skyLight(l, b.x(), b.y(), b.z(), b.w());
-        long[][] em = new long[27][];
-        int i = 0;
-        for (int dw = -1; dw <= 1; dw++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-            em[i++] = l.emitters(Column4.key((b.x() >> 4) + dx, (b.z() >> 4) + dz, (b.w() >> 4) + dw));
-        }
-        int block = SliceMesher.blockLight(em, b.x(), b.y(), b.z(), b.w(), 0);
+        int sky = l.skyLight(b.x(), b.y(), b.z(), b.w()), block = l.blockLight(b.x(), b.y(), b.z(), b.w());
         d.addToGroup(DebugEntryLight.GROUP, "Client Light: " + Math.max(sky, block) + " (" + sky + " sky, " + block + " block) [4D]");
     }
 

@@ -1,247 +1,137 @@
 package dev.tetraform.client;
 
+import dev.tetraform.client.render.ColumnMesh;
 import dev.tetraform.math.BlockPos4;
+import dev.tetraform.world.BlockShapes4;
 import dev.tetraform.world.Column4;
 import dev.tetraform.world.Level4;
 import dev.tetraform.world.Section4;
 import net.minecraft.world.level.block.state.BlockState;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
-
-/** Client copy of the 4D world, plus a per-column index of light emitters used by the mesher. */
+/**
+ * Client copy of the 4D world. What the mesher derives from it (visible faces, light) hangs off each column as a
+ * {@link ColumnMesh}; this class knows how far each kind of change reaches and forgets exactly that much.
+ */
 public final class ClientLevel4 extends Level4 {
-    /** Column key -> packed emitter list: {pos long, emission} pairs. */
-    private final ConcurrentHashMap<Long, long[]> emitters = new ConcurrentHashMap<>();
     private volatile int maxY = 0;
     /** Bumped whenever any block or column changes. */
-    private final java.util.concurrent.atomic.AtomicLong epoch = new java.util.concurrent.atomic.AtomicLong();
-    /** Column key -> the epoch of its last change (loaded, unloaded or a block in it changed). */
-    private final ConcurrentHashMap<Long, Long> columnVersion = new ConcurrentHashMap<>();
+    private volatile long epoch;
 
     public long epoch() {
-        return epoch.get();
+        return epoch;
     }
 
-    private void touch(long columnKey) {
-        columnVersion.put(columnKey, epoch.incrementAndGet());
-    }
-
-    /**
-     * A fingerprint of every column in the given column-coordinate box: it changes whenever any of them is
-     * loaded, unloaded or edited. The mesh cache keys cells with it, so an edit only invalidates nearby geometry.
-     */
-    public long stamp(int cx0, int cx1, int cz0, int cz1, int cw0, int cw1) {
-        long h = 0x9E3779B97F4A7C15L;
-        for (int cw = cw0; cw <= cw1; cw++) for (int cz = cz0; cz <= cz1; cz++) for (int cx = cx0; cx <= cx1; cx++) {
-            long k = Column4.key(cx, cz, cw);
-            Long v = columnVersion.get(k);
-            long x = (v == null ? 0 : v) * 0xC2B2AE3D27D4EB4FL + (columns.containsKey(k) ? 1 : 0);
-            h = Long.rotateLeft(h ^ x, 27) * 0x94D049BB133111EBL;
+    /** Columns touched by a change reaching r blocks past the box: each neighbour forgets only the panels in reach. */
+    private void invalidate(int x0, int x1, int y0, int y1, int z0, int z1, int w0, int w1, int r, boolean heights, boolean emitters) {
+        for (int cw = w0 - r >> 4; cw <= w1 + r >> 4; cw++) for (int cz = z0 - r >> 4; cz <= z1 + r >> 4; cz++) for (int cx = x0 - r >> 4; cx <= x1 + r >> 4; cx++) {
+            Column4 c = getColumn(cx, cz, cw);
+            if (c == null || !(c.clientData instanceof ColumnMesh m)) continue;
+            m.invalidate(y0 >> 4, y1 >> 4, Math.max(0, z0 - r - cz * 16), Math.min(15, z1 + r - cz * 16),
+                    Math.max(0, w0 - r - cw * 16), Math.min(15, w1 + r - cw * 16), false, heights, emitters);
         }
-        return h;
-    }
-    /**
-     * Cached per-section face-exposure masks (bit i = face Direction4.VALUES[i] is visible), keyed by
-     * column key * 16 + section y. The mesher reads these instead of doing 8 neighbour lookups per voxel; most
-     * voxels are buried (mask 0) and get skipped at once. Entries are dropped when nearby blocks change.
-     */
-    private final ConcurrentHashMap<Long, byte[]> exposure = new ConcurrentHashMap<>();
-
-    // ------------------------------------------------------------------ sky light
-
-    /** How far sky light spreads sideways under overhangs and canopies (4D Manhattan distance). */
-    public static final int SKY_SPREAD = 4;
-    /** Neighbour offsets {dx, dz, dw} grouped by Manhattan ring 1..SKY_SPREAD. */
-    private static final int[][][] RINGS = new int[SKY_SPREAD + 1][][];
-
-    static {
-        for (int d = 1; d <= SKY_SPREAD; d++) {
-            List<int[]> ring = new ArrayList<>();
-            for (int dx = -d; dx <= d; dx++) for (int dz = -d; dz <= d; dz++) for (int dw = -d; dw <= d; dw++) {
-                if (Math.abs(dx) + Math.abs(dz) + Math.abs(dw) == d) ring.add(new int[]{dx, dz, dw});
-            }
-            RINGS[d] = ring.toArray(new int[0][]);
-        }
-    }
-
-    /**
-     * Per (x, z, w) column: [0] = full surface height (leaves included), [1 + d] = the lowest sky-blocking
-     * height among columns at Manhattan distance d (leaves, glass, plants and water let sky light through).
-     */
-    private final ConcurrentHashMap<Long, short[]> sky = new ConcurrentHashMap<>();
-
-    private static long skyKey(int x, int z, int w) {
-        return ((long) (x & 0x1FFFFF) << 42) | ((long) (z & 0x1FFFFF) << 21) | (w & 0x1FFFFF);
-    }
-
-    private static boolean blocksSky(BlockState s) {
-        return !s.isAir() && s.canOcclude() && !(s.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock);
-    }
-
-    /** Height of the highest sky-blocking block + 1 in a column (looking down through canopies). */
-    private int opaqueHeight(int x, int z, int w) {
-        Column4 c = getColumnAt(x, z, w);
-        if (c == null) return 0;
-        int lx = x & 15, lz = z & 15, lw = w & 15;
-        int h = c.height(lx, lz, lw);
-        for (int y = h - 1, n = 0; y >= 0 && n < 48; y--, n++) {
-            if (blocksSky(c.get(lx, y, lz, lw))) return y + 1;
-        }
-        return Math.max(0, h - 48);
-    }
-
-    private short[] skyInfo(int x, int z, int w) {
-        long k = skyKey(x, z, w);
-        short[] v = sky.get(k);
-        if (v != null) return v;
-        v = new short[SKY_SPREAD + 2];
-        v[0] = (short) heightAt(x, z, w);
-        v[1] = (short) opaqueHeight(x, z, w);
-        for (int d = 1; d <= SKY_SPREAD; d++) {
-            int m = Integer.MAX_VALUE;
-            for (int[] o : RINGS[d]) m = Math.min(m, opaqueHeight(x + o[0], z + o[1], w + o[2]));
-            v[1 + d] = (short) m;
-        }
-        sky.put(k, v);
-        return v;
-    }
-
-    /**
-     * 4D sky light. Full sky above the surface; under leaves it drops by about one level per leaf layer; under
-     * solid cover it spreads in sideways from nearby open columns (one level per block, like vanilla), and fades
-     * quickly with depth beneath that.
-     */
-    public int skyLight(int x, int y, int z, int w) {
-        short[] v = skyInfo(x, z, w);
-        if (y >= v[0]) return 15;
-        int best = 0;
-        if (y >= v[1]) best = 15 - Math.min(3, (v[0] - y + 1) / 2);
-        for (int d = 1; d <= SKY_SPREAD && best < 15 - d; d++) {
-            int m = v[1 + d];
-            int l = 15 - d - 3 * Math.max(0, m - y);
-            if (l > best) best = l;
-        }
-        return Math.max(0, best);
-    }
-
-    private void invalidateSky(int x0, int z0, int w0, int x1, int z1, int w1) {
-        if (sky.isEmpty()) return;
-        for (int w = w0 - SKY_SPREAD; w <= w1 + SKY_SPREAD; w++)
-            for (int z = z0 - SKY_SPREAD; z <= z1 + SKY_SPREAD; z++)
-                for (int x = x0 - SKY_SPREAD; x <= x1 + SKY_SPREAD; x++) sky.remove(skyKey(x, z, w));
     }
 
     public void put(Column4 c) {
-        columns.put(c.key(), c);
-        touch(c.key());
-        invalidateSky(c.cx * 16, c.cz * 16, c.cw * 16, c.cx * 16 + 15, c.cz * 16 + 15, c.cw * 16 + 15);
-        invalidateColumnAndNeighbours(c.cx, c.cz, c.cw);
-        reindexEmitters(c);
-        for (int sy = Column4.SECTIONS - 1; sy >= 0; sy--) {
+        Column4 old = columns.put(c.key(), c);
+        if (old != null && old.clientData instanceof ColumnMesh m) m.free();
+        epoch++;
+        int top = -1, bottom = Column4.SECTIONS;
+        for (int sy = 0; sy < Column4.SECTIONS; sy++) {
             Section4 s = c.section(sy);
-            if (s != null && !s.isEmpty()) {
-                if ((sy + 1) * 16 > maxY) maxY = (sy + 1) * 16;
-                break;
-            }
+            if (s != null && !s.isEmpty()) { top = sy; bottom = Math.min(bottom, sy); }
         }
+        if ((top + 1) * 16 > maxY) maxY = (top + 1) * 16;
+        arrived(c, top);
+    }
+
+    /** A column came or went: next to it faces appear or disappear, sky light changes 4 blocks in, block light 15. */
+    private void arrived(Column4 c, int top) {
+        int x = c.cx * 16, z = c.cz * 16, w = c.cw * 16;
+        boolean glow = c.hasEmitters();
+        int r = glow ? 14 : ColumnMesh.SKY_SPREAD + 1, yTop = Math.min(Column4.HEIGHT - 1, Math.max(0, top + 1) * 16 + 15);
+        invalidate(x, x + 15, 0, yTop, z, z + 15, w, w + 15, r, true, glow);
+        for (int sy = 0; sy <= top; sy++) {
+            Section4 s = c.section(sy);
+            if (s != null && !s.isEmpty()) SliceManager.markBox(x, x + 15, sy * 16, sy * 16 + 15, z, z + 15, w, w + 15);
+        }
+        if (top >= 0) SliceManager.markBoxLater(x - r, x + 15 + r, 0, top * 16 + 15, z - r, z + 15 + r, w - r, w + 15 + r);
     }
 
     public void remove(long key) {
-        columns.remove(key);
-        emitters.remove(key);
-        int kx = Column4.keyX(key) * 16, kz = Column4.keyZ(key) * 16, kw = Column4.keyW(key) * 16;
-        invalidateSky(kx, kz, kw, kx + 15, kz + 15, kw + 15);
-        touch(key);
-        invalidateColumnAndNeighbours(Column4.keyX(key), Column4.keyZ(key), Column4.keyW(key));
+        Column4 c = columns.remove(key);
+        if (c == null) return;
+        epoch++;
+        if (c.clientData instanceof ColumnMesh m) m.free();
+        int top = -1;
+        for (int sy = 0; sy < Column4.SECTIONS; sy++) if (c.section(sy) != null && !c.section(sy).isEmpty()) top = sy;
+        arrived(c, top);
     }
 
     public void clear() {
+        dropMeshes();
         columns.clear();
-        emitters.clear();
-        exposure.clear();
-        sky.clear();
-        columnVersion.clear();
-        epoch.incrementAndGet();
-        dev.tetraform.client.render.MeshCache.clear();
+        epoch++;
         maxY = 0;
+    }
+
+    /** Forgets every panel (resource packs were reloaded). */
+    public void dropMeshes() {
+        for (Column4 c : columns.values()) {
+            if (c.clientData instanceof ColumnMesh m) m.free();
+        }
+        epoch++;
     }
 
     public int maxY() {
         return maxY;
     }
 
+    @SuppressWarnings("deprecation")
     public BlockState setClient(BlockPos4 p, BlockState s) {
+        Column4 c = getColumnAt(p.x(), p.z(), p.w());
+        if (c == null || p.y() < 0 || p.y() >= Column4.HEIGHT) return AIR;
+        int lx = p.x() & 15, lz = p.z() & 15, lw = p.w() & 15, h0 = c.height(lx, lz, lw);
         BlockState old = setBlockRaw(p, s);
-        touch(Column4.key(p.x() >> 4, p.z() >> 4, p.w() >> 4));
-        if (blocksSky(old) != blocksSky(s) || old.isAir() != s.isAir()) invalidateSky(p.x(), p.z(), p.w(), p.x(), p.z(), p.w());
-        // the block itself and its eight neighbours may change exposure
-        invalidateSection(p.x(), p.y(), p.z(), p.w());
-        for (dev.tetraform.math.Direction4 d : dev.tetraform.math.Direction4.VALUES) {
-            invalidateSection(p.x() + d.dx, p.y() + d.dy, p.z() + d.dz, p.w() + d.dw);
+        if (old == s) return old;
+        epoch++;
+        int h1 = c.height(lx, lz, lw);
+        int l0 = old.getLightEmission(), l1 = s.getLightEmission();
+        // light under overhangs depends on solid blocks only; water, leaves and glass just shade what is right below
+        boolean heights = ColumnMesh.stopsSky(old) != ColumnMesh.stopsSky(s), shade = heights || h0 != h1;
+        boolean glow = l0 != l1;
+        if (TurnStats.ENABLED) TurnStats.change(old, s, shade, glow);
+        // the block's own column forgets its rows here (and its light sources or heights if they changed)
+        ColumnMesh.of(c).invalidate(p.y() >> 4, p.y() >> 4, 0, -1, 0, -1, true, heights, glow);
+        int r = 1, y0 = p.y() - 1, y1 = p.y() + 1;
+        if (shade) {
+            // the lit band moves with the surface
+            if (heights) r = ColumnMesh.SKY_SPREAD + 1;
+            y0 = Math.max(0, Math.min(p.y() - 1, Math.min(h0, h1) - 8));
+            y1 = Math.max(p.y() + 1, Math.max(h0, h1) + 1);
         }
-        if (old.getLightEmission() != s.getLightEmission()) {
-            Column4 c = getColumnAt(p.x(), p.z(), p.w());
-            if (c != null) reindexEmitters(c);
+        mark(p, y0, y1, r, heights, false);
+        if (glow) {
+            int g = Math.max(l0, l1) - 1;
+            mark(p, p.y() - g, p.y() + g, Math.max(1, g), false, true);
         }
         if (!s.isAir() && p.y() + 1 > maxY) maxY = Math.min(Column4.HEIGHT, (p.y() + 16) & ~15);
         return old;
     }
 
-    @SuppressWarnings("deprecation")
-    private void reindexEmitters(Column4 c) {
-        if (!c.hasEmitters()) {
-            emitters.remove(c.key());
-            return;
-        }
-        List<Long> out = new ArrayList<>();
-        int bx = c.cx << 4, bz = c.cz << 4, bw = c.cw << 4;
-        for (int sy = 0; sy < Column4.SECTIONS; sy++) {
-            Section4 s = c.section(sy);
-            if (s == null || s.emitterCount() == 0) continue;
-            for (int i = 0; i < Section4.VOLUME; i++) {
-                BlockState st = s.get(i);
-                int e = st.getLightEmission();
-                if (e <= 0) continue;
-                int x = i & 15, z = (i >> 4) & 15, y = (i >> 8) & 15, w = (i >> 12) & 15;
-                out.add(new BlockPos4(bx + x, sy * 16 + y, bz + z, bw + w).asLong());
-                out.add((long) e);
-            }
-        }
-        long[] a = new long[out.size()];
-        for (int i = 0; i < a.length; i++) a[i] = out.get(i);
-        emitters.put(c.key(), a);
+    private void mark(BlockPos4 p, int y0, int y1, int r, boolean heights, boolean glow) {
+        invalidate(p.x(), p.x(), Math.max(0, y0), Math.min(Column4.HEIGHT - 1, y1), p.z(), p.z(), p.w(), p.w(), r, heights, glow);
+        SliceManager.markBox(p.x() - r, p.x() + r, y0, y1, p.z() - r, p.z() + r, p.w() - r, p.w() + r);
     }
 
-    private static long exposureKey(long columnKey, int sy) {
-        return columnKey * 16 + sy;
+    /** Sky light (0-15) at a block. */
+    public int skyLight(int x, int y, int z, int w) {
+        Column4 c = getColumnAt(x, z, w);
+        return c == null ? 15 : ColumnMesh.skyLight(this, c, x, y, z, w);
     }
 
-    private void invalidateSection(int x, int y, int z, int w) {
-        if (y < 0 || y >= Column4.HEIGHT) return;
-        exposure.remove(exposureKey(Column4.key(x >> 4, z >> 4, w >> 4), y >> 4));
-    }
-
-    private void invalidateColumnAndNeighbours(int cx, int cz, int cw) {
-        int[][] offs = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-        for (int[] o : offs) {
-            long k = Column4.key(cx + o[0], cz + o[1], cw + o[2]);
-            for (int sy = 0; sy < Column4.SECTIONS; sy++) exposure.remove(exposureKey(k, sy));
-        }
-    }
-
-    /** Exposure masks for section {@code sy} of {@code col}, computed on first use (thread-safe, lock-free). */
-    public byte[] exposure(Column4 col, int sy) {
-        long key = exposureKey(col.key(), sy);
-        byte[] m = exposure.get(key);
-        if (m != null) return m;
-        m = Exposure4.compute(this, col, sy);
-        if (columns.get(col.key()) == col) exposure.put(key, m);
-        return m;
-    }
-
-    public long[] emitters(long columnKey) {
-        return emitters.get(columnKey);
+    /** Light from blocks (0-15) at a block. */
+    public int blockLight(int x, int y, int z, int w) {
+        Column4 c = getColumnAt(x, z, w);
+        return c == null || y < 0 || y >= Column4.HEIGHT ? 0 : ColumnMesh.blockLight(this, c, x, y, z, w);
     }
 }

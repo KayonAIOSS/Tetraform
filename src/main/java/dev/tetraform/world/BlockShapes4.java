@@ -91,6 +91,14 @@ public final class BlockShapes4 {
         return Math.max(0, Math.min(1, v));
     }
 
+    /**
+     * The position vanilla's per-block offsets (plants nudged sideways) are worked out from: it depends on all of x, z
+     * and w, so rows of grass along W don't line up.
+     */
+    public static BlockPos offsetPos(int x, int y, int z, int w) {
+        return new BlockPos(x, y, z + w * 7919);
+    }
+
     /** Collision hyperbox, or null if the block has no collision. */
     public static double[] collision(BlockState s) { return entry(s).collision; }
 

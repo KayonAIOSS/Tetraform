@@ -1,7 +1,7 @@
 package dev.tetraform.client;
 
-import dev.tetraform.client.render.MeshCache;
-import dev.tetraform.client.render.MeshWorkers;
+import dev.tetraform.client.render.ColumnMesh;
+import dev.tetraform.client.render.PanelWarmer;
 import dev.tetraform.math.Vec4;
 import dev.tetraform.net.Net4;
 import net.minecraft.client.Minecraft;
@@ -35,7 +35,7 @@ public final class DevSelfTest {
             String name = s.substring(5).split(" ")[0];
             net.minecraft.client.Screenshot.grab(mc().gameDirectory, "selftest-" + name + ".png", mc().gameRenderer.mainRenderTarget(), 1, c -> {});
         }
-        dev.tetraform.Tetraform.LOGGER.info("SELFTEST {} | cache {} cells, queued {}, zw {}", s, MeshCache.size(), MeshWorkers.queued(),
+        dev.tetraform.Tetraform.LOGGER.info("SELFTEST {} | gen {} | panels {} MB, queued {}, columns {}, zw {}", s, gen(), ColumnMesh.BYTES.get() >> 20, PanelWarmer.queued(), ClientState4.LEVEL.columns().size(),
                 Math.round(Math.toDegrees(ClientState4.zw)));
     }
 
@@ -776,7 +776,57 @@ public final class DevSelfTest {
         }
     }
 
+    /** How long a turn takes to fill the screen: fresh land, quarter turns, a tilted view, scrolling. */
+    private static void buildTurns() {
+        step(0, () -> {
+            if (!mc().player.isAlive()) mc().player.respawn();
+            mc().options.renderDistance().set(12);
+            cmd("gamemode creative");
+            cmd("time set 6000");
+        });
+        step(20, () -> {
+            int far = Integer.getInteger("tetraform.selftest.x", 20000 + (int) (System.currentTimeMillis() / 1000 % 5000) * 20);
+            cmd("tp @s " + far + " 110 100 0.5 0 20 0");
+            mc().player.getAbilities().flying = true;
+        });
+        step(300, () -> {
+            log("settled at " + ClientState4.pos + " missing columns " + TurnStats.missingColumns());
+            log("MARK turn-0");
+        });
+        turn("first quarter turn", 90);
+        turn("back to 0", 0);
+        turn("to 270", 270);
+        turn("to 180", 180);
+        turn("to 45", 45);
+        turn("to 50 (one notch)", 50);
+        turn("to 55", 55);
+        turn("to 0", 0);
+        // scroll through a quarter turn, one notch every 2 ticks
+        for (int i = 1; i <= 18; i++) {
+            int a = i * 5;
+            step(2, () -> ClientState4.setZW(Math.toRadians(a)));
+        }
+        step(70, () -> log("TURN after scrolling 90 degrees: " + TurnStats.report()));
+        // walk into W (the hidden axis) for 5 s
+        step(5, () -> Keys4.ANA.setDown(true));
+        step(100, () -> Keys4.ANA.setDown(false));
+        step(20, () -> log("walked along the hidden axis to " + ClientState4.pos + " heap " + (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1 << 20) + " MB"));
+        step(20, () -> log("MARK done"));
+        step(40, () -> mc().stop());
+    }
+
+    private static void turn(String name, int deg) {
+        step(5, () -> ClientState4.setZW(Math.toRadians(deg)));
+        step(4, () -> log("MARK turn-" + deg + "-200ms"));
+        step(70, () -> log("TURN " + name + ": " + TurnStats.report()));
+        step(1, () -> log("MARK turn-" + deg + "-after"));
+    }
+
     private static void build() {
+        if ("turns".equals(System.getProperty("tetraform.selftest.mode"))) {
+            buildTurns();
+            return;
+        }
         if ("shaders".equals(System.getProperty("tetraform.selftest.mode"))) {
             buildShaders();
             return;
@@ -1039,5 +1089,10 @@ public final class DevSelfTest {
         } catch (Throwable e) {
             dev.tetraform.Tetraform.LOGGER.error("SELFTEST step {} failed", index - 1, e);
         }
+    }
+
+    private static String gen() {
+        long n = dev.tetraform.world.ServerWorld4.GEN_COUNT.sum(), t = dev.tetraform.world.ServerWorld4.GEN_NANOS.sum();
+        return n + " columns, " + (n == 0 ? 0 : t / n / 1000) + " us each";
     }
 }

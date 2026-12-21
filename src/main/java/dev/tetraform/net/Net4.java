@@ -23,11 +23,42 @@ public final class Net4 {
 
     // ---------------------------------------------------------------- client-bound
 
-    /** One deflate-compressed 16x256x16x16 column. */
-    public record ColumnS2C(byte[] data) implements CustomPacketPayload {
+    /**
+     * One 16x256x16x16 column. Over a network it is deflated, on the network thread. In singleplayer ({@code local})
+     * only a ticket is written, and the client picks the column itself up with it: it is a snapshot that shares its
+     * data with the server until one side edits it.
+     */
+    public record ColumnS2C(dev.tetraform.world.Column4 column, byte[] data, boolean local) implements CustomPacketPayload {
         public static final Type<ColumnS2C> TYPE = typeOf("column");
         public static final StreamCodec<RegistryFriendlyByteBuf, ColumnS2C> CODEC = StreamCodec.of(
-                (buf, v) -> buf.writeByteArray(v.data), buf -> new ColumnS2C(buf.readByteArray(1 << 22)));
+                (buf, v) -> {
+                    if (v.local) {
+                        int ticket = ColumnS2C.NEXT.incrementAndGet();
+                        ColumnS2C.HANDOVER.put(ticket, v.column);
+                        buf.writeVarInt(0);
+                        buf.writeInt(ticket);
+                    } else {
+                        byte[] d = v.column.toBytes();
+                        buf.writeVarInt(d.length);
+                        buf.writeBytes(d);
+                    }
+                },
+                buf -> {
+                    int n = buf.readVarInt();
+                    if (n == 0) return new ColumnS2C(ColumnS2C.HANDOVER.remove(buf.readInt()), null, true);
+                    if (n < 0 || n > 1 << 22) throw new io.netty.handler.codec.DecoderException("column of " + n + " bytes");
+                    byte[] d = new byte[n];
+                    buf.readBytes(d);
+                    return new ColumnS2C(null, d, false);
+                });
+        private static final java.util.concurrent.atomic.AtomicInteger NEXT = new java.util.concurrent.atomic.AtomicInteger();
+        private static final java.util.concurrent.ConcurrentHashMap<Integer, dev.tetraform.world.Column4> HANDOVER = new java.util.concurrent.ConcurrentHashMap<>();
+
+        /** Drops columns nobody picked up (the world was closed). */
+        public static void clearHandover() {
+            HANDOVER.clear();
+        }
+
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 

@@ -27,6 +27,10 @@ public final class ClientNet4 {
 
     public static void register(RegisterClientPayloadHandlersEvent e) {
         e.register(Net4.ColumnS2C.TYPE, (p, ctx) -> {
+            if (p.local()) {
+                if (p.column() != null) DECODED.add(p.column());
+                return;
+            }
             int gen = generation;
             byte[] data = p.data();
             DECODER.execute(() -> {
@@ -37,7 +41,6 @@ public final class ClientNet4 {
         e.register(Net4.UnloadColumnsS2C.TYPE, (p, ctx) -> {
             for (long k : p.keys()) {
                 ClientState4.LEVEL.remove(k);
-                SliceManager.markColumn(Column4.keyX(k), Column4.keyZ(k), Column4.keyW(k));
             }
         });
         e.register(Net4.BlockUpdatesS2C.TYPE, (p, ctx) -> {
@@ -46,7 +49,6 @@ public final class ClientNet4 {
             for (int i = 0; i < pos.length; i++) {
                 BlockPos4 b = BlockPos4.of(pos[i]);
                 ClientState4.LEVEL.setClient(b, Block.stateById(st[i]));
-                SliceManager.markBlock(b);
             }
         });
         e.register(Net4.Teleport4S2C.TYPE, (p, ctx) -> {
@@ -83,7 +85,6 @@ public final class ClientNet4 {
         Column4 c;
         while ((c = DECODED.poll()) != null) {
             ClientState4.LEVEL.put(c);
-            SliceManager.markColumn(c.cx, c.cz, c.cw);
             if (System.nanoTime() > deadline) break;
         }
     }
