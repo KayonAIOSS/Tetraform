@@ -309,6 +309,37 @@ final class DevPlayTest {
             n += sp().getInventory().countItem(net.minecraft.world.item.Items.COBBLESTONE);
             check("dropped" + at, n == 1, n);
         });
+        // the side facing the player (along W in a turned view): place against it, open a chest from it
+        step(1, () -> {
+            clear();
+            hold("cobblestone 10");
+            mc().player.setXRot(35);
+        });
+        step(8, () -> {
+            seen = beside();
+            click(mc().options.keyUse);
+        });
+        step(6, () -> {
+            var h = ClientState4.target;
+            check("aims at the near side" + at, h != null && h.pos().equals(seen) && h.face().axis >= 2, h);
+            seen = beside();
+            click(mc().options.keyUse);
+        });
+        step(5, () -> {
+            check("place against the near side" + at, server(seen).is(Blocks.COBBLESTONE) && client(seen).is(Blocks.COBBLESTONE), seen + " " + name(server(seen)));
+            cmd("setblock " + seen.x() + " " + seen.y() + " " + seen.z() + " " + seen.w() + " air");
+            cmd("setblock " + seen.x() + " " + (seen.y() + 1) + " " + seen.z() + " " + seen.w() + " chest");
+            mc().player.setXRot(8);
+        });
+        step(8, () -> {
+            check("aims at the chest's side" + at, ClientState4.target != null && ClientState4.target.face().axis >= 2 && client(ClientState4.target.pos()).is(Blocks.CHEST), ClientState4.target);
+            click(mc().options.keyUse);
+        });
+        step(8, () -> {
+            check("chest opens from its side" + at, mc().player.containerMenu != mc().player.inventoryMenu, mc().gui.screen());
+            mc().player.closeContainer();
+            mc().player.setXRot(48);
+        });
         for (String b : new String[]{"furnace", "oak_stairs", "torch", "oak_door", "red_bed", "chest", "oak_log", "ladder"}) {
             step(1, () -> {
                 clear();
@@ -522,7 +553,7 @@ final class DevPlayTest {
         });
         step(9, () -> {
             var c = one(net.minecraft.world.entity.EntityTypes.COW);
-            check("the blow pushes it away along W", c != null && dev.tetraform.world.W4.get(c) > wasW + 0.3 && Math.abs(c.getZ() - wasZ) < 0.6, c == null ? "gone" : wasW + " -> " + dev.tetraform.world.W4.get(c) + ", z " + wasZ + " -> " + c.getZ());
+            check("the blow pushes it away along W", c != null && dev.tetraform.world.W4.get(c) > wasW + 1.4 && dev.tetraform.world.W4.get(c) < wasW + 2.4, c == null ? "gone" : wasW + " -> " + dev.tetraform.world.W4.get(c) + ", z " + wasZ + " -> " + c.getZ());
             cmd("kill @e[type=cow]");
         });
         // --- falling: on stone, then into water
@@ -615,6 +646,42 @@ final class DevPlayTest {
         });
     }
 
+    private static boolean buttonDown() {
+        BlockState b = server(seen);
+        return b.is(Blocks.STONE_BUTTON) && b.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.POWERED);
+    }
+
+    /** Turning at the brink of an End island must not push you off; meanwhile a waiting tick goes through unload, save and load. */
+    private static void edge() {
+        step(1, () -> cmd("gamemode creative"));
+        step(5, () -> {
+            seen = new BlockPos4(x, Y + 20, z, w);
+            cmd("setblock " + x + " " + (Y + 19) + " " + z + " " + w + " stone");
+            cmd("setblock " + x + " " + (Y + 20) + " " + z + " " + w + " stone_button[face=floor,powered=true]");
+        });
+        step(10, () -> DevSelfTest.server(l -> {
+            world().schedule(seen, 1000);
+            check("button waits, pressed", buttonDown(), name(server(seen)));
+            var end = ServerWorld4.get(l.getServer().getLevel(net.minecraft.world.level.Level.END));
+            end.teleport(sp(), new Vec4(106560, 55, 100, 0.5), null);
+        }));
+        step(300, () -> {
+            from = ClientState4.pos;
+            check("stands on the island", mc().player.onGround() && Math.abs(from.y() - 55) < 0.1, from);
+        });
+        for (int a : new int[]{90, 0, 270, 180, 45, 50, 55, 0, 45, 135, 225, 315, 0}) {
+            step(1, () -> ClientState4.setZW(Math.toRadians(a)));
+            step(39, () -> check("still on the island at " + a, ClientState4.pos.y() > 53.4 && mc().player.onGround(), ClientState4.pos + " free " + ClientState4.view().free(mc().player.getBoundingBox())));
+        }
+        step(80, () -> DevSelfTest.server(l -> {
+            var home = ServerWorld4.get(l.getServer().overworld());
+            check("the button's column was unloaded", home.level().getColumn(seen.x() >> 4, seen.z() >> 4, seen.w() >> 4) == null, seen);
+            home.teleport(sp(), new Vec4(x + 0.5, Y + 21, z + 2.5, w + 0.5), null);
+        }));
+        step(60, () -> check("back, still pressed", mc().player.isAlive() && buttonDown(), sp().level().dimension().identifier() + " " + sp().position() + " " + name(server(seen))));
+        step(500, () -> check("the saved tick released it", server(seen).is(Blocks.STONE_BUTTON) && !buttonDown(), name(server(seen))));
+    }
+
     static void addSteps() {
         String mode = System.getProperty("tetraform.selftest.mode");
         start();
@@ -624,7 +691,8 @@ final class DevPlayTest {
             step(1, () -> cmd("time set midnight"));
             step(1, () -> cmd("difficulty normal"));
             step(1200, () -> DevSelfTest.log("mobs " + java.util.stream.StreamSupport.stream(sp().level().getAllEntities().spliterator(), false).filter(e -> e instanceof net.minecraft.world.entity.Mob).count()));
-        } else if (mode.equals("play-world")) world(false);
+        } else if (mode.equals("play-edge")) edge();
+        else if (mode.equals("play-world")) world(false);
         else if (mode.equals("play-body")) world(true);
         else {
             if (mode.equals("play-turned")) {

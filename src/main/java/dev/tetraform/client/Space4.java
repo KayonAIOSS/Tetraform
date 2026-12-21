@@ -122,6 +122,12 @@ public final class Space4 {
             }
             if (mc.player.getBoundingBox().intersects(box)) out.accept(mc.player, mc.player.getBoundingBox());
         };
+        ViewHooks4.drawnInPlace = e -> {
+            if (e == Minecraft.getInstance().player) return true;
+            if (EntityView4.alpha(e) < 0.999f) return false;
+            double[] r = SliceManager.toRender(new Vec4(e.getX(), e.getY(), e.getZ(), W4.get(e)));
+            return Math.abs(r[0] - e.getX()) + Math.abs(r[2] - e.getZ()) < 0.05;
+        };
         ViewHooks4.clientOffset = (a, b) -> {
             LocalPlayer me = Minecraft.getInstance().player;
             if (me == null || a != me && b != me) return null;

@@ -39,6 +39,9 @@ public final class ViewHooks4 {
     /** While a hit's own knockback is dealt: how far along W it came from. NaN otherwise. Server thread only. */
     public static double hitFromW = Double.NaN;
 
+    /** On the client: is this entity seen in full, at the very place its own x, y, z say? */
+    public static java.util.function.Predicate<net.minecraft.world.entity.Entity> drawnInPlace = e -> true;
+
     private ViewHooks4() {}
 
     /** Installed by the client: other entities whose drawn box touches a box in view space. */

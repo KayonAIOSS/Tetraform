@@ -17,13 +17,13 @@ worlds created before the mod was installed.
 | **World storage** | 16×16×16×16 tesseract sections in palette-compressed, bit-packed storage, stacked into 256-tall columns keyed by (cx, cz, cw). They are saved in `<world>/tetraform4d/<dimension>/`. |
 | **Terrain** | The height field is a function of (x, z, w). Caves come from 4D simplex noise and trees grow hyperspherical canopies. Generation runs off-thread. |
 | **Neighbours** | Every block has **8** face neighbours (`Direction4`: ±x, ±y, ±z, ±w). Face culling, redstone, fluids and light all use them. |
-| **Physics** | Swept hyperbox collision on all four axes, with step-up, gravity, swimming (swim into a bank and you climb out, like vanilla) and creative flight. You only collide with blocks drawn in your slice: you can't stand on, bump into or enter a portal you can't see one layer over along the hidden axis. |
-| **Redstone** | Dust networks connect along all 6 horizontal directions (x, z **and w**) plus up and down steps. Levers, buttons, redstone blocks, torches, lamps and conductive blocks all work. |
-| **Fluids / gravity / TNT** | Water and lava spread in 6 horizontal directions, form infinite sources and mix into obsidian and cobblestone. Sand and gravel fall. TNT blows up a 4D hyperball. |
+| **Physics** | Vanilla's own movement and collision code, run in the 3D space you see: x and y never rotate, so every block is a plain box in your view at any zw angle, and walking, stepping, sneaking at edges, swimming, ladders, elytra and boats are the real thing. You only touch what is drawn in your slice. |
+| **Redstone** | Vanilla's redstone, block for block the same inside a W layer (checked against vanilla's own on random machines): dust, repeaters, comparators, observers, pistons, hoppers, with vanilla's tick order and priorities. Dust and signals also run along W. |
+| **Fluids / gravity / TNT** | Water and lava follow vanilla's flow rules with six horizontal directions instead of four, and give exactly vanilla's result inside a walled-off W layer. Sand, gravel and anvils fall. TNT blows up a 4D ball and sets off TNT in other layers. |
 | **Creatures** | **Every vanilla creature** (animals, monsters, villagers, iron golems) and every item entity has a W coordinate. Each one runs its normal vanilla AI inside its own x-y-z slice, so pathfinding, line of sight, sun burning and doors all work against the 4D world. Creatures drift into neighbouring W layers now and then, and a hunting monster lines its W up with its target. They are drawn with their **vanilla models** (player skins and skin-layer mods included). They only see, attack and collide with things in their own slice. Your W rotation changes only what you see: when you snap ana with `Z`, a cow looking at you doesn't appear to turn. Walk forward and you leave its slice, so it disappears. |
 | **Structures** | Vanilla **villages** (built from vanilla's own template pools, with villagers, golems and animals), **ruined portals**, **igloos** and **shipwrecks**. Each one takes two of the horizontal axes as its basis: template x/z become (x, z), (z, x), (x, w) or (w, x), and it is one layer thick along the remaining axis. An x-w village is seen whole at zw 90°; a transposed one comes out mirrored. |
 | **Commands** | 4 numbers per coordinate: `/setblock x y z w <block> [replace\|keep\|destroy]`, `/fill x1 y1 z1 w1 x2 y2 z2 w2 <block> [replace [filter]\|keep\|hollow\|outline\|destroy]` (**8** numbers), `/clone <begin> <end> <dest> [replace\|masked\|filtered <filter>] [force\|move\|normal]`, `/tp [targets] x y z w [yaw pitch zw]` (any entities, not only players), `/summon <entity> x y z w [nbt]`, `/execute if\|unless block x y z w <block>`. `~` works, and so does `^left ^up ^forward ^ana` (along your view, through your zw rotation). `~` follows `/execute as`, `at` and `positioned` like vanilla, W included. Vanilla forms keep the W in a 4D world: `/tp <entity>` goes to that entity's full 4D position, `/tp x y z` and `/summon <entity> [x y z]` stay in the executor's W, and `/locate structure <village\|ruined portal\|igloo\|shipwreck>` finds the 4D structures. |
-| **Movement** | Vanilla's physics model ported to 4D: the same acceleration, friction, gravity order (a jump clears a full block), sprint-jump and sneak. Input is normalised across all three horizontal axes, so diagonals and W-strafing are never faster. |
+| **Movement** | Ana and kata (along the hidden axis) use the same acceleration, friction and speed limits as walking, and combine with W/A/S/D like two walking keys do. Knockback pushes away from the attacker in all four dimensions. |
 | **Fluids** | Rendered like vanilla, with sloped, smoothly connected surfaces (each corner averages its 4D neighbours). Flow follows vanilla's "toward the nearest drop" rule and drains when the source is removed. Caves are generated so they never open into lakes. |
 
 ## The 4D camera
@@ -115,29 +115,23 @@ Tested in-game with **Mellow v3.5** and **Photon v1.4** (shadows, waving plants,
   on the client.
 * The mesher solves the plane equation to visit **only** the voxels that intersect the hyperplane: O(16²) per
   section, never O(16⁴). Faces are culled across all 8 directions. Slicing allocates nothing per face.
-* Remeshing happens only when the hyperplane changes. Axis-aligned slices change only when you cross an
-  integer W. Block updates remesh only the sections they project into.
-* **Mesh cache, like vanilla's compiled chunks:** the slice is cut into 16³ *cells* in its own coordinates
-  (independent of where they land on screen) and each finished cell is kept, keyed by angle, depth and a stamp
-  of the 4D columns that can affect it (up to a quarter of the heap, at most 3 GB). Turning back to an angle you
-  have seen, snapping to it, or stepping back along W copies stored geometry instead of slicing again, and an
-  edit only invalidates the cells near it.
-* **Background slicing with honest loading:** after a turn or teleport, any cell not cached yet is built on
-  background threads and shows as empty space until it's ready, nearest first, the way vanilla chunks stream in
-  after a teleport. The old slice is never left on screen. While you hold still, the workers fill in the rest of
-  the slice within render distance (so looking around after a turn is instant) and then the slices you are
-  likely to see next: the next rotation steps in the direction you last turned and one step either way along W.
-  Small depth steps while walking keep the previous mesh until the new one is ready, since it is nearly the same
-  picture. F3 shows the cache size and the queue.
-* **Bigger preload:** the full 4D neighbourhood within 3 columns (all of x, z and w) stays loaded, so rotating
-  into W or strafing along W doesn't wait for terrain to stream. `preloadRadius` in `tetraform-synced.toml`
-  goes up to 6 (4 suits 16 GB).
-* Lighting is calculated without per-face allocations, from only the light sources that can reach the section,
-  and non-cube block models are cached per state.
-* **Face-exposure cache:** each section caches which of its voxels' eight faces are visible. The mesher skips
-  buried voxels without any neighbour lookups, and the cache only changes when nearby blocks do.
-* The server caps scheduled block ticks per tick (count and time), so big water or redstone events slow
-  down instead of stalling the server.
+* **Turning without re-rendering.** x and y never rotate, so for one row of a column every zw angle needs the same
+  pieces of block faces, only stretched differently. Those pieces ("panels") are built once per column, for all
+  angles at the same time, and a turn only picks and scales them: about 0.1 s for 90% of the view and 0.2 s for all
+  of it at render distance 12 on a Ryzen 5 7600X, where it used to take several seconds.
+* **The slice is a straight line through the z-w plane**, so the mesher walks that line instead of testing voxels,
+  and a face between two blocks is hidden with one bit operation per row of 16.
+* **Everything you can turn to is already there:** terrain within a 4D ball around you is loaded ahead, and its
+  panels are made in the background, nearest first, the four snap directions before the angles between them.
+* **The cache follows the memory you give the game:** 8 GB behaves much like before, 16 GB keeps 6 GB of ready
+  terrain and every angle around you loaded. `terrainCacheGb` (client) and `readyRadius` (synced) set it by hand.
+* An edit only rebuilds the pieces it can touch. Terrain is generated already settled (no grass still creeping onto
+  shallow cave floors), so the background stays quiet.
+* In singleplayer, terrain is handed to the client as it is instead of being packed and unpacked.
+* The world is active (mobs, crops, machines) within `preloadRadius` columns and in your visible slice; further out
+  terrain is only looked at, and creatures there stand still until you come near.
+* Scheduled ticks are limited to vanilla's 65536 and about 15 ms per server tick, so a flood slows down instead of
+  stalling the server.
 
 ## Blocks, items and other mods: vanilla's own code, run in 4D
 
@@ -152,11 +146,12 @@ world. Using an item in the air works the same way, in your own slice. So it all
   saves are converted, items kept) and tick in their own W slice. Menus close like vanilla when you walk away.
 * **Placement** uses vanilla's rules (stairs, slabs, double slabs, beds, doors, signs with their edit screen,
   banners, placed modded blocks), and so do hoes, shovels, axes, bone meal, flint and steel, buckets of fish...
-  Placing against a W face (ana/kata) still uses Tetraform's own placement.
+  Placing against a W face (ana/kata) puts the block in the next layer. Blocks appear and break the moment you act,
+  like vanilla, and the server confirms or takes them back.
 * **Vanilla block behaviour** reaches 4D: neighbour and shape updates (fences, panes and walls connect, torches pop
   off, leaves decay), scheduled ticks (buttons, repeaters, observers, fire) and random ticks (crops and saplings
-  grow, grass spreads, ice melts) run in each block's slice. Gravity, fluids, redstone dust, torches, lamps, TNT
-  and command blocks keep their 4D versions, which act along all eight directions.
+  grow, grass spreads, ice melts) run in each block's slice, in vanilla's order. Fluids, redstone dust and command
+  blocks have 4D versions, which act along all eight directions. Waiting ticks (repeaters, buttons) are saved.
 * **Other mods** that use these standard paths work without knowing about 4D: block-entity capabilities (item and
   fluid handlers for pipes and hoppers), menus, placeable and right-clickable items such as backpacks, and anything
   that reads `Minecraft.hitResult` (Jade shows the block or creature under the 4D crosshair).
@@ -193,7 +188,7 @@ world. Using an item in the air works the same way, in your own slice. So it all
   `/locate structure minecraft:stronghold` also works.
 * **Dungeons:** mossy cobblestone rooms (4D, so closed along W too) with a zombie, skeleton or spider spawner and
   two chests with vanilla's dungeon loot. Village chests get their vanilla loot tables too.
-* **Beds and respawn anchors** set a 4D spawn point (W included); you respawn there after death and after the
+* **Sleeping** takes you to the bed's own layer. **Beds and respawn anchors** set a 4D spawn point (W included); you respawn there after death and after the
   End. Without one you respawn on the surface at the world spawn.
 * **Ender pearls, chorus fruit, `/spreadplayers`** and other mods' teleporters move your 4D position too (an ender
   pearl takes you to the W it landed at).
@@ -281,7 +276,7 @@ the mod jar. You must be logged in to GitHub to download artifacts.
 To build locally:
 
 ```
-./gradlew build            # -> build/libs/tetraform-0.3.10.jar (needs JDK 25)
+./gradlew build            # -> build/libs/tetraform-0.3.11.jar (needs JDK 25)
 ./gradlew test             # 4D math tests
 ./gradlew runClient        # optional: -PautoJoin=host:port
 ./gradlew runServer
@@ -289,8 +284,8 @@ To build locally:
 
 ## Known limitations
 
-* Pistons and other blocks that move blocks only act within one slice. Vanilla redstone components (repeaters,
-  comparators, observers) work inside a slice and read 4D dust, but the 4D dust doesn't take power from them yet.
+* Pistons, repeaters, comparators and observers face along x, y or z only: no block can point along W. Dust and
+  direct signals do go along W.
 * Nether portals work in the x-y, z-y and w-y planes; tilted frames (at an in-between zw angle) don't light.
   End portal frames must be in an x-z plane, as in vanilla.
 * Non-cube shapes are lifted to hyperboxes (slabs span the full W range; torches and posts are thin in W),
@@ -299,21 +294,17 @@ To build locally:
   comes from emitters by 4D Manhattan distance. It is not a full flood fill.
 * Structures appear only in terrain generated with this version. Structure processors (mossy variation, crops) are
   skipped. Maps are not 4D-aware.
-* A slice you have never seen still has to be cut once: during a fast first turn, distant terrain appears a
-  moment after nearby terrain (empty until then, never stale).
 * Villages generated before this version keep their bare dirt street tiles (template air used to be written into
   the terrain); new terrain is generated correctly.
 * WTHIT and other tooltip mods see blocks and creatures through vanilla's client state; only Jade's server data
   is bridged so far.
 * Nether biomes are 4D regions, but the client's vanilla biome (fog colour, ambient particles, music) is nether
   wastes everywhere.
-* An arrow that hits a creature while flying straight along W knocks it back along x or z (vanilla knockback has
-  no W direction).
 * Upgrading from 0.1.0: the key-binding ids changed so the new defaults apply; earlier custom bindings for
   Tetraform keys need to be set again.
 * Worlds created before this version can contain caves that open into lakes, and those can still flood if
   disturbed. New worlds don't have such caves.
-* Dispensers and droppers don't fire from 4D redstone yet. Bookshelves count for enchanting only within your slice.
+* Riding with the view turned still steers in x and z. Bookshelves count for enchanting only within your slice.
 
 ## Screenshots
 

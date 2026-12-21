@@ -109,7 +109,9 @@ public abstract class LevelView4Mixin implements LevelAccessor {
             at = @At("HEAD"), argsOnly = true)
     private Predicate<? super Entity> tetraform$sameSlice(Predicate<? super Entity> selector) {
         Access4.Mapper m = Access4.serverContext((Level) (Object) this);
-        return m == null ? selector : e -> Access4.findable(m, e) && ((Predicate<Entity>) selector).test(e);
+        // code that looks around on the player's screen (Jade) only finds what is drawn where it looks
+        if (m == null) return tetraform$view() == null || !((Level) (Object) this).isClientSide() ? selector : e -> ViewHooks4.drawnInPlace.test(e) && ((Predicate<Entity>) selector).test(e);
+        return e -> Access4.findable(m, e) && ((Predicate<Entity>) selector).test(e);
     }
 
     @ModifyVariable(method = "getEntities(Lnet/minecraft/world/level/entity/EntityTypeTest;Lnet/minecraft/world/phys/AABB;Ljava/util/function/Predicate;Ljava/util/List;I)V",

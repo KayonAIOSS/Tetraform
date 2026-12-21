@@ -1291,7 +1291,10 @@ public final class ServerWorld4 {
 
     // ------------------------------------------------------------------ bodies pushed along W
 
-    private final Map<net.minecraft.world.entity.Entity, Double> wPush = new WeakHashMap<>();
+    /** Speed along W, and whether the body was on the ground when it was last moved (vanilla brakes by that). */
+    private record Push(double v, boolean ground) {}
+
+    private final Map<net.minecraft.world.entity.Entity, Push> wPush = new java.util.WeakHashMap<>();
 
     /** Gives an entity speed along W: a blast or a blow from a neighbouring layer. */
     public void pushW(net.minecraft.world.entity.Entity e, double v) {
@@ -1299,7 +1302,7 @@ public final class ServerWorld4 {
         if (e instanceof ServerPlayer p) PacketDistributor.sendToPlayer(p, new Net4.Impulse4S2C(0, 0, 0, v));
         else if (e instanceof net.minecraft.world.entity.projectile.Projectile) {
             e.setData(Tetraform.PROJECTILE_VW.get(), (e.hasData(Tetraform.PROJECTILE_VW.get()) ? e.getData(Tetraform.PROJECTILE_VW.get()) : 0.0) + v);
-        } else wPush.merge(e, v, Double::sum);
+        } else wPush.merge(e, new Push(v, e.onGround()), (a, b) -> new Push(a.v + b.v, b.ground));
     }
 
     /** Slides pushed bodies along W with the friction their x and z motion has, until they stop or meet a block. */
@@ -1307,14 +1310,15 @@ public final class ServerWorld4 {
         for (var it = wPush.entrySet().iterator(); it.hasNext(); ) {
             var en = it.next();
             var e = en.getKey();
-            double v = en.getValue(), w = W4.get(e);
+            Push p = en.getValue();
+            double v = p.v, w = W4.get(e);
             AABB4 box = box4(e, w + v);
             if (e.isRemoved() || e.level() != level || Math.abs(v) < 0.003 || !level4.collisions(box.inflate(-0.01)).isEmpty()) {
                 it.remove();
                 continue;
             }
             W4.set(e, w + v);
-            en.setValue(v * (e.isInWater() ? 0.8 : e.onGround() ? 0.546 : 0.91));
+            en.setValue(new Push(v * (e.isInWater() ? 0.8 : p.ground ? 0.546 : 0.91), e.onGround()));
         }
     }
 
