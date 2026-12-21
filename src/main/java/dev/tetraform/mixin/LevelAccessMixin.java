@@ -32,7 +32,7 @@ public abstract class LevelAccessMixin {
     @Inject(method = "setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z", at = @At("HEAD"), cancellable = true)
     private void tetraform$setBlock(BlockPos pos, BlockState state, int flags, int limit, CallbackInfoReturnable<Boolean> cir) {
         Access4.Mapper m = Access4.current((Level) (Object) this);
-        if (m != null) cir.setReturnValue(m.set(pos.getX(), pos.getY(), pos.getZ(), state, (flags & 1) != 0));
+        if (m != null) cir.setReturnValue(m.set(pos.getX(), pos.getY(), pos.getZ(), state, flags));
     }
 
     /** Block entities of 4D blocks (chests, furnaces, spawners, modded machines) answer in the active slice. */
@@ -48,7 +48,7 @@ public abstract class LevelAccessMixin {
         if (m == null) return;
         ci.cancel();
         BlockPos p = be.getBlockPos();
-        m.world().putVanillaBlockEntity(new dev.tetraform.math.BlockPos4(p.getX(), p.getY(), p.getZ(), (int) Math.floor(m.w())), be);
+        m.world().putVanillaBlockEntity(m.at(p.getX(), p.getY(), p.getZ()), be);
     }
 
     @Inject(method = "removeBlockEntity", at = @At("HEAD"), cancellable = true)
@@ -56,7 +56,7 @@ public abstract class LevelAccessMixin {
         Access4.Mapper m = Access4.serverContext((Level) (Object) this);
         if (m == null) return;
         ci.cancel();
-        m.world().removeVanillaBlockEntity(new dev.tetraform.math.BlockPos4(p.getX(), p.getY(), p.getZ(), (int) Math.floor(m.w())));
+        m.world().removeVanillaBlockEntity(m.at(p.getX(), p.getY(), p.getZ()));
     }
 
     /** Heightmaps (portal placement, rain, mob AI, features) follow the 4D surface of the slice. */
@@ -64,11 +64,6 @@ public abstract class LevelAccessMixin {
     private void tetraform$getHeight(net.minecraft.world.level.levelgen.Heightmap.Types type, int x, int z, CallbackInfoReturnable<Integer> cir) {
         Access4.Mapper m = Access4.current((Level) (Object) this);
         if (m != null) cir.setReturnValue(m.surface(x, z));
-    }
-
-    @Inject(method = "updateNeighbourForOutputSignal", at = @At("HEAD"), cancellable = true)
-    private void tetraform$outputSignal(BlockPos pos, net.minecraft.world.level.block.Block block, CallbackInfo ci) {
-        if (Access4.serverContext((Level) (Object) this) != null) ci.cancel();
     }
 
     @Inject(method = "guardEntityTick", at = @At("HEAD"))

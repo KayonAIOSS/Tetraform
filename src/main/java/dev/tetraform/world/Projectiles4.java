@@ -74,7 +74,7 @@ public final class Projectiles4 {
         var near = pr.getBoundingBox().inflate(0.3);
         var acc = (dev.tetraform.mixin.ProjectileAccessor) pr;
         double lo = Math.min(w0, w1), hi = Math.max(w0, w1);
-        for (var e : level.getEntities(pr, near, e -> e.isPickable() && !e.isSpectator())) {
+        for (var e : Access4.anyW(() -> level.getEntities(pr, near, x -> x.isPickable() && !x.isSpectator()))) {
             double ew = W4.get(e), hw = Math.max(0.3, e.getBbWidth() / 2);
             if (ew + hw < lo || ew - hw > hi || !canHit(acc, e)) continue;
             double d = Math.abs((ew - hw * step) - w0);

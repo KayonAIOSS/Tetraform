@@ -246,6 +246,15 @@ public final class Mobs4 {
                 : net.neoforged.neoforge.event.entity.living.MobDespawnEvent.Result.DENY);
     }
 
+    /** Where the 4D terrain isn't running, nothing moves (vanilla's chunks know nothing of W): it would fall out of the world. */
+    @SubscribeEvent
+    public static void onTick(net.neoforged.neoforge.event.tick.EntityTickEvent.Pre event) {
+        Entity e = event.getEntity();
+        if (e instanceof ServerPlayer || !(e.level() instanceof ServerLevel level) || !Tetraform.is4D(level) || e.hasExactlyOnePlayerPassenger()) return;
+        ServerWorld4 w = ServerWorld4.getIfLoaded(level);
+        if (w != null && !w.isActive(e.getBlockX(), e.getBlockZ(), (int) Math.floor(W4.get(e)))) event.setCanceled(true);
+    }
+
     /** Far from every player (in 4D), mobs tick every 2nd or 4th tick: big 4D populations stay affordable. */
     @SubscribeEvent
     public static void onMobTick(net.neoforged.neoforge.event.tick.EntityTickEvent.Pre event) {

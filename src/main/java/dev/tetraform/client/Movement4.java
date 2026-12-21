@@ -1,249 +1,246 @@
 package dev.tetraform.client;
 
-import dev.tetraform.entity.Physics4;
-import dev.tetraform.math.AABB4;
 import dev.tetraform.math.SliceFrame;
 import dev.tetraform.math.Vec4;
 import dev.tetraform.mixin.ClientInputAccessor;
+import dev.tetraform.mixin.EntityAccessor4;
+import dev.tetraform.mixin.LocalPlayerInput4Accessor;
 import dev.tetraform.net.Net4;
+import dev.tetraform.world.View4;
+import dev.tetraform.world.W4;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.world.entity.player.Input;
+import net.minecraft.core.Direction;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 
 /**
- * Client-authoritative 4D player physics. Runs in place of vanilla movement each tick, mirrors the result into
- * the vanilla player as render-space coordinates, and reports the true 4D position to the server.
+ * The local player in 4D. What they see is an ordinary 3D space ({@link View4}), so vanilla's own code moves them
+ * through it: walking, sprinting, swimming, ladders, elytra, effects and everything else are the real thing. This class
+ * adds the one direction vanilla doesn't have, the hidden axis straight out of the view (ana and kata), with the same
+ * acceleration and friction as the others, and keeps the true 4D position that the server is told.
  */
 public final class Movement4 {
     private Movement4() {}
 
-    private static int jumpTapTimer;
-    private static boolean lastJump;
+    /** Speed along the hidden axis, in blocks per tick. */
+    private static double speed;
+    /** This tick's ana/kata input, scaled the way vanilla scales walking input. */
+    private static float input;
+    private static double friction = 0.91;
+    private static Vec3 stuck = Vec3.ZERO;
+    /** The orientation the player's velocity is measured in. */
+    private static SliceFrame axes = new SliceFrame();
     private static Vec4 lastSent;
     private static double lastSentZW;
     private static int sendTimer;
-    private static Vec4 pendingImpulse = Vec4.ZERO;
 
-    public static void addImpulse(Vec4 v) {
-        pendingImpulse = pendingImpulse.add(v);
+    private static boolean mine(Object e) {
+        return ClientState4.active && e == Minecraft.getInstance().player;
     }
 
-    public static void tick(LocalPlayer player, ClientInput input) {
-        Input in = input.keyPresses;
-        // a firework attached to a gliding player pushes its vanilla motion (which is otherwise always zero here)
-        boolean fireworkBoost = player.isFallFlying() && player.getDeltaMovement().lengthSqr() > 0.09;
-        // Neutralize vanilla movement (it is replaced by 4D movement below). Keep shift for the sneak pose.
-        input.keyPresses = new Input(false, false, false, false, false, in.shift(), false);
-        ((ClientInputAccessor) input).tetraform$setMoveVector(Vec2.ZERO);
-        player.setDeltaMovement(Vec3.ZERO);
-
+    /** Before anything ticks: turn the view, and see whether there is ground to stand on yet. */
+    public static void preTick(LocalPlayer player) {
         Rotation4.tick(player);
         if (!ClientState4.hasPos) return;
-        ClientState4.prevPos = ClientState4.pos;
-
-        Vec4 pos = ClientState4.pos;
-        int bx = (int) Math.floor(pos.x()), bz = (int) Math.floor(pos.z()), bw = (int) Math.floor(pos.w());
-        if (!ClientState4.LEVEL.isLoaded(bx, bz, bw)) {
-            ClientState4.waitingForTerrain = true;
-            mirror(player);
-            return;
+        if (!axes.approxEquals(ClientState4.FRAME, 1.0E-12)) {
+            // speed is a fact about the world: only the axes it is measured along have turned
+            Vec3 v = player.getDeltaMovement();
+            setWorldVelocity(player, axes.toWorld(v.x, v.y, v.z, speed));
         }
-        ClientState4.waitingForTerrain = false;
-
-        var abilities = player.getAbilities();
-        boolean jump = in.jump();
-        if (jump && !lastJump && abilities.mayfly) {
-            if (jumpTapTimer > 0) {
-                abilities.flying = !abilities.flying;
-                player.onUpdateAbilities();
-                jumpTapTimer = 0;
-            } else {
-                jumpTapTimer = 7;
-            }
-        }
-        if (jumpTapTimer > 0) jumpTapTimer--;
-        // Elytra: a fresh jump press in mid-air starts gliding, exactly like vanilla's LocalPlayer.aiStep
-        if (jump && !lastJump && !abilities.flying && !ClientState4.onGround && !player.isFallFlying()
-                && !ClientState4.LEVEL.isFluidAt(pos.add(0, 0.4, 0, 0)) && player.tryToStartFallFlying()) {
-            player.connection.send(new net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket(player,
-                    net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
-        }
-        lastJump = jump;
-        if (player.isFallFlying() && !abilities.flying) {
-            glide(player, pos, fireworkBoost);
-            return;
-        }
-        if (!abilities.mayfly && abilities.flying) abilities.flying = false;
-        boolean flying = abilities.flying;
-
-        // Input in the viewer's local frame: x' (strafe), z' (forward), w' (ana/kata strafe along the hidden axis).
-        // Like vanilla, the combined input is normalised so diagonals are never faster.
-        float fwd = (in.forward() ? 1 : 0) - (in.backward() ? 1 : 0);
-        float str = (in.left() ? 1 : 0) - (in.right() ? 1 : 0);
-        float ana = (Keys4.ANA.isDown() ? 1 : 0) - (Keys4.KATA.isDown() ? 1 : 0);
-        double yaw = Math.toRadians(player.getYRot());
-        double sin = Math.sin(yaw), cos = Math.cos(yaw);
-        double lx = str * cos - fwd * sin;
-        double lz = fwd * cos + str * sin;
-        double lw = ana;
-        double len = Math.sqrt(lx * lx + lz * lz + lw * lw);
-        if (len > 1) { lx /= len; lz /= len; lw /= len; }
-        boolean sneaking = in.shift() && !flying;
-        if (sneaking) { lx *= 0.3; lz *= 0.3; lw *= 0.3; }
-        Vec4 wish = ClientState4.FRAME.toWorld(lx, 0, lz, lw);
-
-        boolean sprint = in.sprint() && fwd > 0 && !sneaking && (player.getFoodData().getFoodLevel() > 6 || abilities.mayfly);
-        player.setSprinting(sprint);
-        boolean inFluid = ClientState4.LEVEL.isFluidAt(pos.add(0, 0.4, 0, 0));
-        boolean ground = ClientState4.onGround;
-        float blockFriction = ground ? ClientState4.LEVEL.getBlock(pos.add(0, -0.5, 0, 0).toBlockPos()).getBlock().getFriction() : 1.0f;
-
-        Vec4 v = ClientState4.vel.add(pendingImpulse);
-        pendingImpulse = Vec4.ZERO;
-        double vx = v.x(), vy = v.y(), vz = v.z(), vw = v.w();
-
-        // vertical impulses (vanilla aiStep order: jump before travel)
-        if (flying) {
-            double fs = abilities.getFlyingSpeed() * 3;
-            if (jump) vy += fs;
-            if (in.shift()) vy -= fs;
-        } else if (inFluid) {
-            if (jump) vy += 0.04;
-        } else if (jump && ground) {
-            vy = 0.42;
-            if (sprint) {
-                Vec4 face = ClientState4.FRAME.toWorld(-sin, 0, cos, 0);
-                vx += face.x() * 0.2;
-                vz += face.z() * 0.2;
-                vw += face.w() * 0.2;
-            }
-        }
-
-        // horizontal acceleration (vanilla moveRelative)
-        double speedFactor;
-        if (flying) speedFactor = abilities.getFlyingSpeed() * (sprint ? 2 : 1);
-        else if (inFluid) speedFactor = 0.02;
-        else if (ground) speedFactor = player.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED)
-                * (0.21600002f / (blockFriction * blockFriction * blockFriction));
-        else speedFactor = sprint ? 0.025999999 : 0.02;
-        vx += wish.x() * speedFactor;
-        vz += wish.z() * speedFactor;
-        vw += wish.w() * speedFactor;
-
-        AABB4 box = AABB4.ofCenterBottom(pos, 0.3, sneaking ? 1.5 : 1.8);
-        Physics4.Result r = player.isSpectator() ? new Physics4.Result(new Vec4(vx, vy, vz, vw), false, false, false)
-                : Physics4.move(ClientState4.LEVEL, box, new Vec4(vx, vy, vz, vw), flying ? 0 : 0.6, ground, ClientState4.FRAME);
-        Vec4 d = r.delta();
-        ClientState4.pos = pos.add(d);
-        ClientState4.onGround = r.onGround();
-        if (d.x() != vx) vx = 0;
-        if (d.z() != vz) vz = 0;
-        if (d.w() != vw) vw = 0;
-        if (r.verticalCollision()) vy = 0;
-
-        // friction and gravity are applied after moving (vanilla order)
-        if (flying) {
-            vy *= 0.6;
-            vx *= 0.91; vz *= 0.91; vw *= 0.91;
-        } else if (inFluid) {
-            vy = vy * 0.8 - 0.02;
-            vx *= 0.8; vz *= 0.8; vw *= 0.8;
-            // vanilla travelInFluid: swimming into a bank whose top is within reach pops you up and out
-            if (r.horizontalCollision() && !player.isSpectator()) {
-                double off = vy + 0.6 - d.y();
-                AABB4 moved = box.move(d.x(), d.y(), d.z(), d.w());
-                Physics4.Result up = Physics4.move(ClientState4.LEVEL, moved, new Vec4(0, off, 0, 0), 0, false, ClientState4.FRAME);
-                Vec4 feet = ClientState4.pos.add(0, off + 0.01, 0, 0);
-                if (Math.abs(up.delta().y() - off) < 1.0E-7 && !ClientState4.LEVEL.isFluidAt(feet)) vy = 0.3;
-            }
-        } else {
-            vy = (vy - 0.08) * 0.98;
-            double hf = ground ? blockFriction * 0.91 : 0.91;
-            vx *= hf; vz *= hf; vw *= hf;
-        }
-        ClientState4.vel = new Vec4(vx, vy, vz, vw);
-        if (flying && r.onGround() && !player.isSpectator()) {
-            abilities.flying = false;
-            player.onUpdateAbilities();
-        }
-        mirror(player);
-        sendState(player);
-    }
-
-    /**
-     * Vanilla elytra flight (LivingEntity.updateFallFlyingMovement) in 4D: "horizontal" is the whole (x, z, w)
-     * space and the look direction goes through the zw rotation, so you can glide through W. Fireworks boost along
-     * the 4D look direction with vanilla's formula.
-     */
-    private static void glide(LocalPlayer player, Vec4 pos, boolean firework) {
-        Vec4 look = ClientState4.FRAME.lookDirection(player.getYRot(), player.getXRot());
-        Vec4 v = ClientState4.vel.add(pendingImpulse);
-        pendingImpulse = Vec4.ZERO;
-        if (firework) {
-            v = v.add(look.scale(0.1)).add(look.scale(1.5).sub(v).scale(0.5));
-        }
-        double vx = v.x(), vy = v.y(), vz = v.z(), vw = v.w();
-        double lean = Math.toRadians(player.getXRot());
-        double lookHor = Math.sqrt(look.x() * look.x() + look.z() * look.z() + look.w() * look.w());
-        double moveHor = Math.sqrt(vx * vx + vz * vz + vw * vw);
-        double gravity = 0.08;
-        double lift = Math.cos(lean) * Math.cos(lean);
-        vy += gravity * (-1.0 + lift * 0.75);
-        if (vy < 0 && lookHor > 0) {
-            double convert = vy * -0.1 * lift;
-            vx += look.x() * convert / lookHor; vz += look.z() * convert / lookHor; vw += look.w() * convert / lookHor;
-            vy += convert;
-        }
-        if (lean < 0 && lookHor > 0) {
-            double convert = moveHor * -Math.sin(lean) * 0.04;
-            vx -= look.x() * convert / lookHor; vz -= look.z() * convert / lookHor; vw -= look.w() * convert / lookHor;
-            vy += convert * 3.2;
-        }
-        if (lookHor > 0) {
-            vx += (look.x() / lookHor * moveHor - vx) * 0.1;
-            vz += (look.z() / lookHor * moveHor - vz) * 0.1;
-            vw += (look.w() / lookHor * moveHor - vw) * 0.1;
-        }
-        vx *= 0.99; vy *= 0.98; vz *= 0.99; vw *= 0.99;
-        AABB4 box = AABB4.ofCenterBottom(pos, 0.3, 0.6);
-        Physics4.Result r = Physics4.move(ClientState4.LEVEL, box, new Vec4(vx, vy, vz, vw), 0, false, ClientState4.FRAME);
-        Vec4 d = r.delta();
-        ClientState4.pos = pos.add(d);
-        ClientState4.onGround = r.onGround();
-        if (d.x() != vx) vx = 0;
-        if (d.z() != vz) vz = 0;
-        if (d.w() != vw) vw = 0;
-        if (r.verticalCollision()) vy = 0;
-        ClientState4.vel = new Vec4(vx, vy, vz, vw);
-        mirror(player);
-        sendState(player);
-    }
-
-    /** Copies the 4D state into the vanilla player (render-space position under the mesh frame). */
-    public static void mirror(LocalPlayer player) {
+        Vec4 p = ClientState4.pos;
+        ClientState4.waitingForTerrain = !ClientState4.LEVEL.isLoaded((int) Math.floor(p.x()), (int) Math.floor(p.z()), (int) Math.floor(p.w()));
         SliceManager.update();
-        double[] rp = SliceManager.toRender(ClientState4.pos);
-        player.setPos(rp[0], rp[1], rp[2]);
-        player.setOnGround(ClientState4.onGround);
-        player.setDeltaMovement(Vec3.ZERO);
-        if (player.position().distanceToSqr(player.xo, player.yo, player.zo) > 4) {
-            player.xo = player.xOld = rp[0];
-            player.yo = player.yOld = rp[1];
-            player.zo = player.zOld = rp[2];
-        }
+        mirror(player);
     }
 
-    private static void sendState(LocalPlayer player) {
+    /** The player's velocity in the 4D world. */
+    public static Vec4 velocity(LocalPlayer player) {
+        Vec3 v = player.getDeltaMovement();
+        return axes.toWorld(v.x, v.y, v.z, speed);
+    }
+
+    private static void setWorldVelocity(LocalPlayer player, Vec4 v) {
+        axes = ClientState4.FRAME.copy();
+        player.setDeltaMovement(axes.localX(v.x(), v.z(), v.w()), v.y(), axes.localZ(v.x(), v.z(), v.w()));
+        speed = axes.depthOf(v);
+    }
+
+    /** A push from the server (blasts, blows): 4D world directions. */
+    public static void addImpulse(Vec4 v) {
+        LocalPlayer p = Minecraft.getInstance().player;
+        if (p != null) setWorldVelocity(p, velocity(p).add(v));
+    }
+
+    /** The server set the player's velocity (being hit): vanilla knows its x, y, z. */
+    public static void setMotion(LocalPlayer player, Vec3 v) {
+        setWorldVelocity(player, new Vec4(v.x, v.y, v.z, velocity(player).w()));
+    }
+
+    public static void stop() {
+        speed = 0;
+        input = 0;
+        axes = ClientState4.FRAME.copy();
+    }
+
+    /** Ana and kata are walking keys too: together with the others they are no faster than one alone. */
+    public static void onInput(LocalPlayer player, ClientInput in) {
+        input = 0;
+        int a = (Keys4.ANA.isDown() ? 1 : 0) - (Keys4.KATA.isDown() ? 1 : 0);
+        if (a == 0 || !ClientState4.hasPos || player.isPassenger()) return;
+        var k = in.keyPresses;
+        int f = (k.forward() ? 1 : 0) - (k.backward() ? 1 : 0), s = (k.left() ? 1 : 0) - (k.right() ? 1 : 0), flat = f * f + s * s;
+        // vanilla's rule for two keys at once, for up to three: each pushes as if alone, until together they reach 1
+        float alone = ((LocalPlayerInput4Accessor) player).tetraform$modifyInput(new Vec2(0, 1)).y;
+        double most = 1 / Math.sqrt(flat + 1.0), each = Math.min(alone, most);
+        if (flat > 0 && alone > most) ((ClientInputAccessor) in).tetraform$setMoveVector(in.getMoveVector().scale((float) (most / alone)));
+        input = (float) (a * each);
+    }
+
+    /** False freezes the player: the terrain they are in hasn't arrived yet. */
+    public static boolean beforeTravel(LocalPlayer player) {
+        if (!mine(player)) return true;
+        if (!ClientState4.hasPos || ClientState4.waitingForTerrain) {
+            player.setDeltaMovement(Vec3.ZERO);
+            speed = 0;
+            return false;
+        }
+        stuck = ((EntityAccessor4) player).tetraform$stuck();
+        friction = friction(player);
+        return true;
+    }
+
+    /** What vanilla multiplies x and z speed by after moving, for the medium the player is in. */
+    private static double friction(LocalPlayer p) {
+        boolean flying = p.getAbilities().flying;
+        if (!flying && p.isInWater()) {
+            double slow = p.isSprinting() ? 0.9 : 0.8, eff = p.getAttributeValue(Attributes.WATER_MOVEMENT_EFFICIENCY);
+            if (!p.onGround()) eff *= 0.5;
+            if (eff > 0) slow += (0.54600006 - slow) * eff;
+            return p.hasEffect(MobEffects.DOLPHINS_GRACE) ? 0.96 : slow;
+        }
+        if (!flying && p.isInLava()) return 0.5;
+        if (p.isFallFlying()) return 0.99;
+        if (!p.onGround()) return 0.91;
+        var below = p.getBlockPosBelowThatAffectsMyMovement();
+        return 0.91 * p.level().getBlockState(below).getFriction(p.level(), below, p);
+    }
+
+    /** Vanilla just turned input into speed at this rate: the hidden axis gets the same. */
+    public static void onAccelerate(Object e, float rate) {
+        if (input != 0 && mine(e)) speed += input * rate;
+    }
+
+    /** Vanilla has moved the player within the view; now the step out of it. */
+    public static void afterTravel(LocalPlayer player) {
+        if (!mine(player) || !ClientState4.hasPos || ClientState4.waitingForTerrain) return;
+        pull(player);
+        double v = speed;
+        if (stuck.lengthSqr() > 1.0E-7) {
+            v *= stuck.x;
+            speed = 0;
+        }
+        if (Math.abs(v) < 0.003 && input == 0) {
+            speed = 0;
+            return;
+        }
+        if (!step(player, v)) speed = 0;
+        else speed *= friction * (player.getAbilities().flying ? 1 : ((EntityAccessor4) player).tetraform$speedFactor());
+    }
+
+    /** Moves along the hidden axis; false if something is in the way. */
+    private static boolean step(LocalPlayer player, double by) {
+        SliceFrame f = ClientState4.FRAME;
+        double depth = f.depthOf(ClientState4.pos), end = depth + by;
+        boolean clear = true;
+        while (depth != end) {
+            double next = Math.abs(end - depth) <= 0.2 ? end : depth + Math.signum(by) * 0.2;
+            double q0 = SliceManager.quantizeDepth(f, depth), q1 = SliceManager.quantizeDepth(f, next);
+            // the slice is drawn at one depth until the next is nearer: entering that one is what can be blocked
+            if (q0 != q1 && !enter(player, ClientState4.view().atDepth(q0), ClientState4.view().atDepth(q1))) {
+                clear = false;
+                break;
+            }
+            depth = next;
+        }
+        ClientState4.MeshParams m = ClientState4.mesh;
+        Vec3 at = player.position();
+        ClientState4.pos = f.toWorld(at.x - m.offX(), at.y, at.z - m.offZ(), depth);
+        SliceManager.update();
+        return clear;
+    }
+
+    private static boolean enter(LocalPlayer p, View4 from, View4 to) {
+        if (p.noPhysics || p.isSpectator()) return true;
+        AABB box = p.getBoundingBox().deflate(1.0E-5);
+        boolean ground = p.onGround() && !p.getAbilities().flying;
+        double step = p.maxUpStep();
+        if (to.free(box)) {
+            // sneaking keeps you from walking off an edge, along this axis as well
+            return !(ground && p.isShiftKeyDown() && to.free(box.move(0, -step, 0)) && !from.free(box.move(0, -step, 0)));
+        }
+        if (!from.free(box)) return true; // already stuck in something: any way out is fine
+        if (!ground) return false;
+        double top = box.minY;
+        AABB legs = new AABB(box.minX, box.minY, box.minZ, box.maxX, box.minY + step, box.maxZ);
+        for (View4.Solid s : to.solids(CollisionContext.of(p), legs, false)) top = Math.max(top, s.shape().max(Direction.Axis.Y));
+        double up = top - p.getY();
+        if (up > step + 1.0E-6 || !to.free(box.move(0, up + 1.0E-5, 0)) || !from.free(box.expandTowards(0, up, 0))) return false;
+        p.setPos(p.getX(), top, p.getZ());
+        return true;
+    }
+
+    // ------------------------------------------------------------------ the 4D position and the one vanilla knows
+
+    /** Takes over where vanilla has put the player in the view. */
+    public static void pull(LocalPlayer player) {
+        if (!ClientState4.hasPos || player.isPassenger()) return;
+        ClientState4.MeshParams m = ClientState4.mesh;
+        SliceFrame f = m.frame();
+        Vec3 at = player.position();
+        ClientState4.pos = f.toWorld(at.x - m.offX(), at.y, at.z - m.offZ(), f.depthOf(ClientState4.pos));
+    }
+
+    /** Puts vanilla's player where the 4D position is drawn; what it remembers of the last tick moves along. */
+    public static void mirror(LocalPlayer player) {
+        double[] r = SliceManager.toRender(ClientState4.pos);
+        double dx = r[0] - player.getX(), dy = r[1] - player.getY(), dz = r[2] - player.getZ();
+        if (dx * dx + dy * dy + dz * dz < 1.0E-16) return;
+        player.setPos(r[0], r[1], r[2]);
+        player.xo += dx;
+        player.yo += dy;
+        player.zo += dz;
+        player.xOld += dx;
+        player.yOld += dy;
+        player.zOld += dz;
+    }
+
+    /** Sitting in something that moves in its own layer: be where it is. */
+    public static void onRide(LocalPlayer player) {
+        var v = player.getVehicle();
+        if (!mine(player) || !ClientState4.hasPos || v == null) return;
+        ClientState4.pos = new Vec4(player.getX(), player.getY(), player.getZ(), W4.get(v));
+        speed = 0;
+        SliceManager.update();
+        double[] r = SliceManager.toRender(ClientState4.pos);
+        player.setPos(r[0], r[1], r[2]);
+        send(player);
+    }
+
+    /** Reports the 4D position; called whenever vanilla reports its own. */
+    public static void send(LocalPlayer player) {
         Vec4 p = ClientState4.pos;
         if (lastSent != null && lastSent.distanceSqr(p) < 1.0E-8 && lastSentZW == ClientState4.zw && ++sendTimer < 20) return;
         sendTimer = 0;
         lastSent = p;
         lastSentZW = ClientState4.zw;
-        ClientPacketDistributor.sendToServer(new Net4.Move4C2S(p.x(), p.y(), p.z(), p.w(), ClientState4.FRAME.values(), ClientState4.onGround, ClientState4.teleportSeq));
+        ClientPacketDistributor.sendToServer(new Net4.Move4C2S(p.x(), p.y(), p.z(), p.w(), ClientState4.FRAME.values(), player.onGround(), ClientState4.teleportSeq));
     }
 
     public static void forceSend() {

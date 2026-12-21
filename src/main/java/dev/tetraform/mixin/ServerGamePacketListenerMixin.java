@@ -1,5 +1,24 @@
 package dev.tetraform.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import dev.tetraform.world.Access4;
+import dev.tetraform.world.Actions4;
+import dev.tetraform.world.ServerWorld4;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundPickItemFromBlockPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.server.level.ServerPlayerGameMode;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.BlockHitResult;
+
 import dev.tetraform.Tetraform;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -71,5 +90,105 @@ public abstract class ServerGamePacketListenerMixin {
     @Inject(method = "forceSendPlayerSupportBlocks", at = @At("HEAD"), cancellable = true)
     private void tetraform$noSupportSpam(CallbackInfo ci) {
         if (Tetraform.is4D(this.player.level())) ci.cancel();
+    }
+
+    // ------------------------------------------------------------------ packets that name a block (see Actions4)
+
+    @Shadow
+    private int ackBlockChangesUpTo;
+
+    @Shadow
+    public abstract void ackBlockChangesUpTo(int seq);
+
+    @WrapMethod(method = "handleUseItemOn")
+    private void tetraform$useOn(ServerboundUseItemOnPacket packet, Operation<Void> original) {
+        Actions4.at(player, packet.hitResult().getBlockPos(), () -> original.call(packet), () -> ackBlockChangesUpTo(packet.sequence()));
+    }
+
+    @WrapOperation(method = "handleUseItemOn", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/network/protocol/game/ServerboundUseItemOnPacket;hitResult()Lnet/minecraft/world/phys/BlockHitResult;"))
+    private BlockHitResult tetraform$useHit(ServerboundUseItemOnPacket packet, Operation<BlockHitResult> original) {
+        var a = Actions4.current();
+        return a == null ? original.call(packet) : a.inLayer();
+    }
+
+    @WrapOperation(method = "handleUseItemOn", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/server/level/ServerPlayerGameMode;useItemOn(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;"))
+    private InteractionResult tetraform$useFacing(ServerPlayerGameMode mode, ServerPlayer p, Level level, ItemStack stack, InteractionHand hand, BlockHitResult hit,
+                                                  Operation<InteractionResult> original) {
+        if (Actions4.openCommandBlock(p)) return InteractionResult.SUCCESS;
+        InteractionResult r = Actions4.facingModel(p, () -> original.call(mode, p, level, stack, hand, hit));
+        // a menu that was opened stays in this block's slice until it is closed
+        var a = Actions4.current();
+        var w = a == null ? null : ServerWorld4.getIfLoaded(p.level());
+        if (w != null && p.containerMenu != p.inventoryMenu) w.setMenuSlice(p, a.pos().w() + 0.5);
+        return r;
+    }
+
+    @WrapMethod(method = "handlePlayerAction")
+    private void tetraform$action(ServerboundPlayerActionPacket packet, Operation<Void> original) {
+        switch (packet.getAction()) {
+            case START_DESTROY_BLOCK, STOP_DESTROY_BLOCK, CHANGE_DESTROY_DIRECTION, ABORT_DESTROY_BLOCK -> Actions4.at(player, packet.getPos(), () -> {
+                if (packet.getAction() == ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK) Actions4.breaking(player);
+                original.call(packet);
+            }, () -> ackBlockChangesUpTo(packet.getSequence()));
+            default -> original.call(packet);
+        }
+    }
+
+    @WrapOperation(method = "handlePlayerAction", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket;getPos()Lnet/minecraft/core/BlockPos;"))
+    private BlockPos tetraform$actionPos(ServerboundPlayerActionPacket packet, Operation<BlockPos> original) {
+        var a = Actions4.current();
+        return a == null ? original.call(packet) : a.inLayer().getBlockPos();
+    }
+
+    @WrapOperation(method = "handlePlayerAction", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket;getDirection()Lnet/minecraft/core/Direction;"))
+    private Direction tetraform$actionSide(ServerboundPlayerActionPacket packet, Operation<Direction> original) {
+        var a = Actions4.current();
+        return a == null ? original.call(packet) : a.layerSide();
+    }
+
+    @WrapMethod(method = "handlePickItemFromBlock")
+    private void tetraform$pick(ServerboundPickItemFromBlockPacket packet, Operation<Void> original) {
+        Actions4.at(player, packet.pos(), () -> original.call(packet), () -> {});
+    }
+
+    @WrapOperation(method = "handlePickItemFromBlock", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/network/protocol/game/ServerboundPickItemFromBlockPacket;pos()Lnet/minecraft/core/BlockPos;"))
+    private BlockPos tetraform$pickPos(ServerboundPickItemFromBlockPacket packet, Operation<BlockPos> original) {
+        var a = Actions4.current();
+        return a == null ? original.call(packet) : a.inLayer().getBlockPos();
+    }
+
+    /** The answer to the client's own block changes, sent after this tick's 4D block updates. */
+    @Inject(method = "tick", at = @At("HEAD"))
+    private void tetraform$ack(CallbackInfo ci) {
+        if (ackBlockChangesUpTo > -1 && Tetraform.is4D(player.level())) {
+            net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player, new dev.tetraform.net.Net4.Ack4S2C(ackBlockChangesUpTo));
+        }
+    }
+
+    // ------------------------------------------------------------------ position packets
+
+    /**
+     * The client has already moved the player through the slice they see, so the server takes the position as it is, but
+     * with the blocks of their layer at hand: what they stand on, landing on slime, hay or water.
+     */
+    @WrapMethod(method = "handleMovePlayer")
+    private void tetraform$move(ServerboundMovePlayerPacket packet, Operation<Void> original) {
+        ServerWorld4 w = player.level().getServer().isSameThread() && Tetraform.is4D(player.level()) ? ServerWorld4.getIfLoaded(player.level()) : null;
+        if (w == null) {
+            original.call(packet);
+            return;
+        }
+        Access4.run(Access4.server(w, ServerWorld4.state(player).pos.w(), true), () -> original.call(packet));
+    }
+
+    /** Only used to throw out players who float; a tilted slice's ground is not under their world position. */
+    @Inject(method = "noBlocksAround", at = @At("HEAD"), cancellable = true)
+    private void tetraform$floating(net.minecraft.world.entity.Entity e, CallbackInfoReturnable<Boolean> cir) {
+        if (Tetraform.is4D(e.level())) cir.setReturnValue(false);
     }
 }

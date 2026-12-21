@@ -30,6 +30,9 @@ public final class PlayerState4 implements ValueIOSerializable {
     /** What the client's crosshair is on: the vanilla cell it is drawn at and the 4D block (null if none). */
     public transient net.minecraft.core.BlockPos lookRender;
     public transient dev.tetraform.math.BlockPos4 look4;
+    /** What the client recently pointed at, by the cell it calls it; and the block it is mining. */
+    public final transient java.util.LinkedHashMap<net.minecraft.core.BlockPos, dev.tetraform.world.Aim4> aims = new java.util.LinkedHashMap<>();
+    public transient dev.tetraform.math.BlockPos4 breaking;
 
     @Override
     public void serialize(ValueOutput out) {

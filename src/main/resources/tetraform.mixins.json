@@ -29,7 +29,21 @@
     "ArrowAccessor",
     "EnderPearl4Mixin",
     "PlayerReach4Mixin",
-    "ServerPlayerMenu4Mixin"
+    "ServerPlayerMenu4Mixin",
+    "LevelView4Mixin",
+    "ClipContextAccessor",
+    "EntityAccessor4",
+    "EntitySpace4Mixin",
+    "EntityFluid4Mixin",
+    "ItemAim4Mixin",
+    "FlowingFluidAccessor",
+    "ServerPlayerGameMode4Mixin",
+    "ItemStackUse4Mixin",
+    "Explosion4Mixin",
+    "Knockback4Mixin",
+    "Sleep4Mixin",
+    "ServerSend4Mixin",
+    "ServerPlayerTick4Mixin"
   ],
   "client": [
     "ClientInputAccessor",
@@ -46,7 +60,14 @@
     "DebugHeightmapMixin",
     "DebugBiomeMixin",
     "RenderStateFade4Mixin",
-    "LivingFade4Mixin"
+    "LivingFade4Mixin",
+    "LocalPlayerInput4Accessor",
+    "ClientHands4Mixin",
+    "ClientLevelPrediction4Accessor",
+    "ClientSend4Mixin",
+    "Prediction4Mixin",
+    "ClientLevelSpace4Mixin",
+    "EntitySound4Mixin"
   ],
   "injectors": {
     "defaultRequire": 1

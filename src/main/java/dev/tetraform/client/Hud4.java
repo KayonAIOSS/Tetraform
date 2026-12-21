@@ -47,10 +47,6 @@ public final class Hud4 {
             String s = "Streaming 4D terrain…";
             g.text(font, s, mid - font.width(s) / 2, 4, 0xFFFFFF80, true);
         }
-        if (ClientState4.breakProgress > 0) {
-            String s = String.format(Locale.ROOT, "%d%%", (int) (ClientState4.breakProgress * 100));
-            g.text(font, s, mid - font.width(s) / 2, g.guiHeight() / 2 + 8, 0xFFFFFFFF, true);
-        }
     }
 
     private static void dot(GuiGraphicsExtractor g, double x, double y, int color) {

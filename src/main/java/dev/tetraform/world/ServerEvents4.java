@@ -73,7 +73,7 @@ public final class ServerEvents4 {
         ServerLevel target = sp.level().getServer().getLevel(event.getSpawnLevel());
         if (target == null || !Tetraform.is4D(target)) return;
         Access4.Mapper ctx = Access4.serverContext(target);
-        st.spawnW = ctx != null ? ctx.w() : st.pos.w();
+        st.spawnW = ctx != null && !Double.isNaN(ctx.w()) ? ctx.w() : st.pos.w();
     }
 
     @SubscribeEvent
@@ -109,7 +109,9 @@ public final class ServerEvents4 {
         if (e instanceof net.minecraft.world.entity.projectile.Projectile pr0 && pr0.getOwner() instanceof ServerPlayer sp0
                 && Projectiles4.fromTurnedSlice(pr0, sp0)) return;
         if (ctx != null && !(e instanceof ServerPlayer)) {
-            W4.set(e, ctx.w());
+            Vec4 at = ctx.point(e.getX(), e.getY(), e.getZ());
+            if (!Double.isNaN(ctx.sideways())) e.setPos(at.x(), at.y(), at.z());
+            W4.set(e, at.w());
             return;
         }
         net.minecraft.world.entity.Entity owner = null;

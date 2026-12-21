@@ -127,11 +127,53 @@ public final class Net4 {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
-    /** The server started using the held item (a bow, food, a shield) from a right-click on a block: hold it here too. */
-    public record StartUse4S2C(boolean offhand) implements CustomPacketPayload {
-        public static final Type<StartUse4S2C> TYPE = typeOf("start_use");
-        public static final StreamCodec<RegistryFriendlyByteBuf, StartUse4S2C> CODEC = StreamCodec.of(
-                (buf, v) -> buf.writeBoolean(v.offhand), buf -> new StartUse4S2C(buf.readBoolean()));
+    /** Every block change the client predicted up to this action is settled: show what the server has. */
+    public record Ack4S2C(int seq) implements CustomPacketPayload {
+        public static final Type<Ack4S2C> TYPE = typeOf("ack4");
+        public static final StreamCodec<RegistryFriendlyByteBuf, Ack4S2C> CODEC = StreamCodec.of(
+                (buf, v) -> buf.writeVarInt(v.seq), buf -> new Ack4S2C(buf.readVarInt()));
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
+    /**
+     * A vanilla sound, particle, level event, explosion, block event or crack packet, together with the slice its
+     * coordinates are in: at W {@code w}, or ({@code sideways} not NaN) with vanilla z standing for W at that z.
+     */
+    public record Fx4S2C(double w, double sideways, net.minecraft.network.protocol.Packet<?> packet) implements CustomPacketPayload {
+        public static final Type<Fx4S2C> TYPE = typeOf("fx4");
+
+        private record Kind(Class<?> of, StreamCodec<? super RegistryFriendlyByteBuf, ? extends net.minecraft.network.protocol.Packet<?>> codec) {}
+
+        private static final java.util.List<Kind> KINDS = java.util.List.of(
+                new Kind(net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.class, net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.STREAM_CODEC),
+                new Kind(net.minecraft.network.protocol.game.ClientboundLevelEventPacket.class, net.minecraft.network.protocol.game.ClientboundLevelEventPacket.STREAM_CODEC),
+                new Kind(net.minecraft.network.protocol.game.ClientboundSoundPacket.class, net.minecraft.network.protocol.game.ClientboundSoundPacket.STREAM_CODEC),
+                new Kind(net.minecraft.network.protocol.game.ClientboundExplodePacket.class, net.minecraft.network.protocol.game.ClientboundExplodePacket.STREAM_CODEC),
+                new Kind(net.minecraft.network.protocol.game.ClientboundBlockEventPacket.class, net.minecraft.network.protocol.game.ClientboundBlockEventPacket.STREAM_CODEC),
+                new Kind(net.minecraft.network.protocol.game.ClientboundBlockDestructionPacket.class, net.minecraft.network.protocol.game.ClientboundBlockDestructionPacket.STREAM_CODEC));
+
+        private static int kind(Object packet) {
+            for (int i = 0; i < KINDS.size(); i++) if (KINDS.get(i).of == packet.getClass()) return i;
+            return -1;
+        }
+
+        public static boolean wraps(Object packet) {
+            return kind(packet) >= 0;
+        }
+
+        @SuppressWarnings("unchecked")
+        public static final StreamCodec<RegistryFriendlyByteBuf, Fx4S2C> CODEC = StreamCodec.of(
+                (buf, v) -> {
+                    int k = kind(v.packet);
+                    buf.writeDouble(v.w);
+                    buf.writeDouble(v.sideways);
+                    buf.writeByte(k);
+                    ((StreamCodec<RegistryFriendlyByteBuf, Object>) (StreamCodec<?, ?>) KINDS.get(k).codec).encode(buf, v.packet);
+                },
+                buf -> {
+                    double w = buf.readDouble(), z = buf.readDouble();
+                    return new Fx4S2C(w, z, KINDS.get(buf.readByte()).codec.decode(buf));
+                });
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
@@ -167,9 +209,6 @@ public final class Net4 {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
-    public static final byte ACTION_BREAK = 0, ACTION_PLACE = 1, ACTION_USE = 2, ACTION_ATTACK = 3, ACTION_PICK = 4, ACTION_USE_ENTITY = 5;
-
-    /** hitX/Y/Z: where on the block the crosshair hit, in [0, 1] block-local x, y, z (vanilla uses it for slabs, stairs...). */
     /**
      * The 4D block under the client's crosshair and the vanilla (render-space) cell it is shown at. Lets the server
      * answer mods that ask about "the block at this position" from the client's view (Jade's server data).
@@ -187,23 +226,11 @@ public final class Net4 {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
-    public record Action4C2S(byte action, int x, int y, int z, int w, byte face, int entityId, float hitX, float hitY, float hitZ) implements CustomPacketPayload {
-        public static final Type<Action4C2S> TYPE = typeOf("action4");
-        public static final StreamCodec<RegistryFriendlyByteBuf, Action4C2S> CODEC = StreamCodec.of(
-                (buf, v) -> {
-                    buf.writeByte(v.action);
-                    buf.writeVarInt(v.x); buf.writeVarInt(v.y); buf.writeVarInt(v.z); buf.writeVarInt(v.w);
-                    buf.writeByte(v.face);
-                    buf.writeVarInt(v.entityId);
-                    buf.writeFloat(v.hitX); buf.writeFloat(v.hitY); buf.writeFloat(v.hitZ);
-                },
-                buf -> {
-                    byte action = buf.readByte();
-                    int x = buf.readVarInt(), y = buf.readVarInt(), z = buf.readVarInt(), w = buf.readVarInt();
-                    byte face = buf.readByte();
-                    int entity = buf.readVarInt();
-                    return new Action4C2S(action, x, y, z, w, face, entity, buf.readFloat(), buf.readFloat(), buf.readFloat());
-                });
+    /** Sent just before each vanilla packet that names a block: which 4D block the player means (see {@code Actions4}). */
+    public record Aim4C2S(dev.tetraform.world.Aim4 aim) implements CustomPacketPayload {
+        public static final Type<Aim4C2S> TYPE = typeOf("aim4");
+        public static final StreamCodec<RegistryFriendlyByteBuf, Aim4C2S> CODEC = StreamCodec.of(
+                (buf, v) -> v.aim.write(buf), buf -> new Aim4C2S(dev.tetraform.world.Aim4.read(buf)));
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
@@ -230,7 +257,8 @@ public final class Net4 {
         r.playToClient(Teleport4S2C.TYPE, Teleport4S2C.CODEC);
         r.playToClient(Impulse4S2C.TYPE, Impulse4S2C.CODEC);
         r.playToClient(OpenCommandBlock4S2C.TYPE, OpenCommandBlock4S2C.CODEC);
-        r.playToClient(StartUse4S2C.TYPE, StartUse4S2C.CODEC);
+        r.playToClient(Ack4S2C.TYPE, Ack4S2C.CODEC);
+        r.playToClient(Fx4S2C.TYPE, Fx4S2C.CODEC);
         r.playToServer(SetCommandBlock4C2S.TYPE, SetCommandBlock4C2S.CODEC, (p, ctx) -> {
             if (ctx.player() instanceof ServerPlayer sp) ServerWorld4.handleSetCommandBlock(sp, p);
         });
@@ -244,8 +272,8 @@ public final class Net4 {
                 st.look4 = p.has() ? new dev.tetraform.math.BlockPos4(p.x(), p.y(), p.z(), p.w()) : null;
             }
         });
-        r.playToServer(Action4C2S.TYPE, Action4C2S.CODEC, (p, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer sp) ServerWorld4.handleAction(sp, p);
+        r.playToServer(Aim4C2S.TYPE, Aim4C2S.CODEC, (p, ctx) -> {
+            if (ctx.player() instanceof ServerPlayer sp) dev.tetraform.world.Actions4.aim(sp, p.aim());
         });
     }
 }

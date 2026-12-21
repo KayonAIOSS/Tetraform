@@ -53,6 +53,8 @@ public final class SliceManager {
                 offZ = m.renderZ(p.x(), p.z(), p.w()) - f.localZ(p.x(), p.z(), p.w());
                 // back at zw = 0, render space is world space again (vanilla systems line up exactly)
                 if (Math.abs(f.zwAngle()) < 1.0E-9) { offX = 0; offZ = 0; }
+                // straight views line up with whole cells, so that vanilla's cells are exactly the blocks
+                else if (f.isAxisAligned()) { offX = Math.rint(offX); offZ = Math.rint(offZ); }
             }
             publish(new ClientState4.MeshParams(f.copy(), depth, offX, offZ, m.version() + 1, frameChanged));
         } else {

@@ -26,11 +26,11 @@ public final class DevSelfTest {
     private static int t = -1, index, wait;
     private static int x, y, z, w;
 
-    private static Minecraft mc() {
+    static Minecraft mc() {
         return Minecraft.getInstance();
     }
 
-    private static void log(String s) {
+    static void log(String s) {
         if (s.startsWith("MARK ")) {
             String name = s.substring(5).split(" ")[0];
             net.minecraft.client.Screenshot.grab(mc().gameDirectory, "selftest-" + name + ".png", mc().gameRenderer.mainRenderTarget(), 1, c -> {});
@@ -39,15 +39,24 @@ public final class DevSelfTest {
                 Math.round(Math.toDegrees(ClientState4.zw)));
     }
 
-    private static void cmd(String c) {
+    static void cmd(String c) {
         dev.tetraform.Tetraform.LOGGER.info("SELFTEST command /{}", c);
         mc().player.connection.sendCommand(c);
     }
 
     /** A right click on block (bx, by, bz, bw) from above, as the 4D crosshair would send it. */
     private static void useOnTop(int bx, int by, int bz, int bw) {
-        ClientPacketDistributor.sendToServer(new Net4.Action4C2S(Net4.ACTION_USE, bx, by, bz, bw,
-                (byte) dev.tetraform.math.Direction4.UP.ordinal(), -1, 0.5f, 1f, 0.5f));
+        useOn(bx, by, bz, bw, dev.tetraform.math.Direction4.UP, net.minecraft.core.Direction.UP, 0.5f, 1f, 0.5f);
+    }
+
+    /** A right click on any side of any block, with the packets a real one sends. */
+    private static void useOn(int bx, int by, int bz, int bw, dev.tetraform.math.Direction4 face, net.minecraft.core.Direction side, float fx, float fy, float fz) {
+        var cell = new net.minecraft.core.BlockPos(bx, by, bz);
+        var v = ClientState4.view();
+        Pick4.override = new dev.tetraform.world.Aim4(cell, new dev.tetraform.math.BlockPos4(bx, by, bz, bw), face, side, fx, fy, fz, fz, false, v.alongZ, v.mirrored);
+        mc().player.connection.send(new net.minecraft.network.protocol.game.ServerboundUseItemOnPacket(net.minecraft.world.InteractionHand.MAIN_HAND,
+                new net.minecraft.world.phys.BlockHitResult(new net.minecraft.world.phys.Vec3(bx + fx, by + fy, bz + fz), side, cell, false), 0));
+        Pick4.override = null;
     }
 
     private static String at(int dx, int yy, int dz) {
@@ -55,12 +64,12 @@ public final class DevSelfTest {
     }
 
     /** Runs on the integrated server thread (dev only). */
-    private static void server(java.util.function.Consumer<net.minecraft.server.level.ServerLevel> r) {
+    static void server(java.util.function.Consumer<net.minecraft.server.level.ServerLevel> r) {
         var s = mc().getSingleplayerServer();
         if (s != null) s.execute(() -> r.accept(s.overworld()));
     }
 
-    private static void step(int delay, Runnable r) {
+    static void step(int delay, Runnable r) {
         STEPS.add(new Step(delay, r));
     }
 
@@ -137,16 +146,12 @@ public final class DevSelfTest {
         });
         step(20, () -> {
             ClientState4.setZW(0);
-            Vec4 at = new Vec4(x + 0.5, py, z + 0.5, w + 0.85);
-            var box = dev.tetraform.math.AABB4.ofCenterBottom(at, 0.3, 1.8);
-            var hidden = dev.tetraform.entity.Physics4.move(ClientState4.LEVEL, box, new Vec4(3, 0, 0, 0), 0, true, ClientState4.FRAME);
-            var seen = dev.tetraform.entity.Physics4.move(ClientState4.LEVEL, box, new Vec4(-3, 0, 0, 0), 0, true, ClientState4.FRAME);
-            var old = dev.tetraform.entity.Physics4.move(ClientState4.LEVEL, box, new Vec4(3, 0, 0, 0), 0, true);
-            log("collision: through hidden-layer wall dx=" + hidden.delta().x() + " (want 3), visible wall dx=" + seen.delta().x()
-                    + " (want about -1.2), old full-body rule dx=" + old.delta().x());
-            var fall = dev.tetraform.entity.Physics4.move(ClientState4.LEVEL, dev.tetraform.math.AABB4.ofCenterBottom(new Vec4(x + 2.5, py + 3.2, z + 0.5, w + 0.85), 0.3, 1.8),
-                    new Vec4(0, -2, 0, 0), 0, false, ClientState4.FRAME);
-            log("standing on a hidden-layer block: onGround=" + fall.onGround() + " dy=" + fall.delta().y() + " (want false, -2)");
+            // vanilla's own collision, through the view: a wall one layer over isn't there, the one you see is
+            var me = mc().player;
+            var box = net.minecraft.world.phys.AABB.ofSize(new net.minecraft.world.phys.Vec3(x + 0.5, py + 0.9, z + 0.5), 0.6, 1.8, 0.6);
+            var hidden = net.minecraft.world.entity.Entity.collideBoundingBox(me, new net.minecraft.world.phys.Vec3(3, 0, 0), box, me.level(), java.util.List.of());
+            var seen = net.minecraft.world.entity.Entity.collideBoundingBox(me, new net.minecraft.world.phys.Vec3(-3, 0, 0), box, me.level(), java.util.List.of());
+            log("collision: through hidden-layer wall dx=" + hidden.x + " (want 3), visible wall dx=" + seen.x + " (want about -1.2)");
         });
         // --- side-button snap cycle: X(0) -> Z(270) -> B(180) -> C(90) -> X; from between Z and X: forward Z, back X
         step(5, () -> {
@@ -705,7 +710,7 @@ public final class DevSelfTest {
             mc().player.getInventory().setSelectedSlot(0);
         });
         step(30, () -> {
-            log("turned: zw " + Math.round(Math.toDegrees(ClientState4.zw)) + " look " + Interaction4.lookDir(mc().player));
+            log("turned: zw " + Math.round(Math.toDegrees(ClientState4.zw)) + " look " + ClientState4.FRAME.lookDirection(mc().player.getYRot(), mc().player.getXRot()));
             mc().options.keyUse.setDown(true);
             net.minecraft.client.KeyMapping.click(mc().options.keyUse.getKey());
         });
@@ -735,7 +740,7 @@ public final class DevSelfTest {
             mc().options.keyAttack.setDown(true);
             net.minecraft.client.KeyMapping.click(mc().options.keyAttack.getKey());
         });
-        step(8, () -> log("MARK mining particles " + mc().particleEngine.countParticles() + " progress " + ClientState4.breakProgress));
+        step(8, () -> log("MARK mining particles " + mc().particleEngine.countParticles() + " cracks " + Space4.CRACKS));
         step(9, () -> {
             mc().options.keyAttack.setDown(false);
             log("MARK broken particles " + mc().particleEngine.countParticles() + " block now " + ClientState4.LEVEL.getBlock(new dev.tetraform.math.BlockPos4(x + 1, py - 1, z, w)));
@@ -823,6 +828,14 @@ public final class DevSelfTest {
     }
 
     private static void build() {
+        if (System.getProperty("tetraform.selftest.mode", "").startsWith("play")) {
+            DevPlayTest.addSteps();
+            return;
+        }
+        if ("parity".equals(System.getProperty("tetraform.selftest.mode")) || "redstone".equals(System.getProperty("tetraform.selftest.mode"))) {
+            DevParityTest.addSteps();
+            return;
+        }
         if ("turns".equals(System.getProperty("tetraform.selftest.mode"))) {
             buildTurns();
             return;
@@ -959,7 +972,7 @@ public final class DevSelfTest {
                         net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
             }
         });
-        step(40, () -> log("gliding=" + mc().player.isFallFlying() + " pos " + ClientState4.pos + " vel " + ClientState4.vel));
+        step(40, () -> log("gliding=" + mc().player.isFallFlying() + " pos " + ClientState4.pos + " vel " + Movement4.velocity(mc().player)));
         step(5, () -> {
             log("MARK glide");
             cmd("item replace entity @s armor.chest with air");
@@ -1074,6 +1087,7 @@ public final class DevSelfTest {
             }
         }
         if (mc.player == null) return;
+        DevPlayTest.tick();
         if (t < 0 && !ClientState4.hasPos && mc.level != null && dev.tetraform.Tetraform.is4D(mc.level)) return;
         t++;
         if (t < 100) return;

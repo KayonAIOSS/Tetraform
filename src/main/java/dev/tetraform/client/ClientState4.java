@@ -1,13 +1,8 @@
 package dev.tetraform.client;
 
-import dev.tetraform.math.BlockPos4;
 import dev.tetraform.math.SliceFrame;
 import dev.tetraform.math.Vec4;
-import dev.tetraform.net.Net4;
-import dev.tetraform.world.Level4;
-
-import java.util.HashMap;
-import java.util.Map;
+import dev.tetraform.world.View4;
 
 /** Everything the client knows about its own 4D state. Main-thread only unless noted. */
 public final class ClientState4 {
@@ -18,9 +13,6 @@ public final class ClientState4 {
     public static final ClientLevel4 LEVEL = new ClientLevel4();
 
     public static Vec4 pos = new Vec4(0.5, 100, 0.5, 0.5);
-    public static Vec4 prevPos = pos;
-    public static Vec4 vel = Vec4.ZERO;
-    public static boolean onGround;
     public static boolean waitingForTerrain = true;
     /** Sequence number of the last server teleport, echoed in movement packets. */
     public static int teleportSeq;
@@ -62,14 +54,24 @@ public final class ClientState4 {
         FRAME.set(SliceFrame.zw(zw));
     }
 
-    // targeting
-    public static Level4.Hit target;
-    /** Vanilla entity under the crosshair (found with a 4D ray), or null. */
+    /** The 4D block under the crosshair, or null. */
+    public static View4.Hit target;
+    /** The entity under the crosshair, or null. */
     public static net.minecraft.world.entity.Entity targetEntity;
-    public static BlockPos4 breaking;
-    public static float breakProgress;
 
+    private static View4 view;
+    private static MeshParams viewOf;
 
+    /** The slice exactly as it is drawn right now: what the player sees is what they touch. */
+    public static View4 view() {
+        MeshParams m = mesh;
+        View4 v = view;
+        if (v == null || viewOf != m) {
+            view = v = new View4(LEVEL, m.frame, m.depth, m.offX, m.offZ);
+            viewOf = m;
+        }
+        return v;
+    }
 
     public static Vec4 eye() {
         return pos.add(0, 1.62, 0, 0);
@@ -78,12 +80,8 @@ public final class ClientState4 {
     public static void reset() {
         SliceManager.reset();
         LEVEL.clear();
+        Space4.reset();
         hasPos = false;
         waitingForTerrain = true;
-        vel = Vec4.ZERO;
-        target = null;
-        targetEntity = null;
-        breaking = null;
-        breakProgress = 0;
     }
 }

@@ -23,16 +23,34 @@ public final class Access4 {
     public interface Mapper {
         BlockState get(int x, int y, int z);
 
-        /** Returns false when writes are not supported in this context (client). */
-        boolean set(int x, int y, int z, BlockState state, boolean notify);
+        /** Writes with vanilla's update flags; false when nothing changed or this context can't write (client). */
+        boolean set(int x, int y, int z, BlockState state, int flags);
 
         int surface(int x, int z);
 
         /** The W of this slice (NaN on the client's render mapping, which isn't a fixed W). */
         default double w() { return Double.NaN; }
 
+        /** The 4D block that (x, y, z) names here, or null where that isn't known. */
+        default dev.tetraform.math.BlockPos4 at(int x, int y, int z) { return null; }
+
+        /** The 4D position that (x, y, z) names here. */
+        default dev.tetraform.math.Vec4 point(double x, double y, double z) { return new dev.tetraform.math.Vec4(x, y, z, w()); }
+
+        /** In a sideways slice (vanilla z is 4D w): the 4D z it is fixed at. NaN otherwise. */
+        default double sideways() { return Double.NaN; }
+
         /** The 4D world behind this mapping, on the logical server; null on the client. */
         default ServerWorld4 world() { return null; }
+
+        /** The viewer's slice behind this mapping when it follows a view (which may be turned into W), or null. */
+        default View4 view() { return null; }
+
+        /** Blocks are read but not collided with: a player's position packets, already checked where the player moves. */
+        default boolean ghost() { return false; }
+
+        /** An animal's slice: it notices others up to two layers away. */
+        default boolean wide() { return false; }
 
         /** The block entity at (x, y, z) in this slice, or null. */
         default net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(int x, int y, int z) { return null; }
@@ -84,16 +102,39 @@ public final class Access4 {
 
     /** A world-coordinate mapper for an XYZ slice at a fixed W, on the logical server. */
     public static Mapper server(ServerWorld4 w, double wCoord) {
+        return server(w, wCoord, false);
+    }
+
+    public static Mapper server(ServerWorld4 w, double wCoord, boolean ghost) {
+        return server(w, wCoord, ghost, false);
+    }
+
+    private static Mapper server(ServerWorld4 w, double wCoord, boolean ghost, boolean wide) {
         final int bw = (int) Math.floor(wCoord);
         return new Mapper() {
+            @Override
+            public dev.tetraform.math.BlockPos4 at(int x, int y, int z) {
+                return new dev.tetraform.math.BlockPos4(x, y, z, bw);
+            }
+
+            @Override
+            public boolean ghost() {
+                return ghost;
+            }
+
+            @Override
+            public boolean wide() {
+                return wide;
+            }
+
             @Override
             public BlockState get(int x, int y, int z) {
                 return w.level().getBlock(x, y, z, bw);
             }
 
             @Override
-            public boolean set(int x, int y, int z, BlockState state, boolean notify) {
-                return w.setBlock(new dev.tetraform.math.BlockPos4(x, y, z, bw), state, notify);
+            public boolean set(int x, int y, int z, BlockState state, int flags) {
+                return w.setBlock(new dev.tetraform.math.BlockPos4(x, y, z, bw), state, flags);
             }
 
             @Override
@@ -125,7 +166,8 @@ public final class Access4 {
     public static Mapper relative(ServerWorld4 w, BlockPos anchor, dev.tetraform.math.BlockPos4 anchor4, dev.tetraform.math.SliceFrame frame) {
         final dev.tetraform.math.SliceFrame f = frame.copy();
         return new Mapper() {
-            private dev.tetraform.math.BlockPos4 at(int x, int y, int z) {
+            @Override
+            public dev.tetraform.math.BlockPos4 at(int x, int y, int z) {
                 if (x == anchor.getX() && y == anchor.getY() && z == anchor.getZ()) return anchor4;
                 var d = f.toWorld(x - anchor.getX(), 0, z - anchor.getZ(), 0);
                 return new dev.tetraform.math.BlockPos4(anchor4.x() + (int) Math.round(d.x()), anchor4.y() + y - anchor.getY(),
@@ -138,8 +180,8 @@ public final class Access4 {
             }
 
             @Override
-            public boolean set(int x, int y, int z, BlockState state, boolean notify) {
-                return w.setBlock(at(x, y, z), state, notify);
+            public boolean set(int x, int y, int z, BlockState state, int flags) {
+                return w.setBlock(at(x, y, z), state, flags);
             }
 
             @Override
@@ -172,13 +214,28 @@ public final class Access4 {
     public static Mapper swapped(ServerWorld4 w, int zFixed) {
         return new Mapper() {
             @Override
+            public dev.tetraform.math.Vec4 point(double x, double y, double z) {
+                return new dev.tetraform.math.Vec4(x, y, zFixed + 0.5, z);
+            }
+
+            @Override
+            public double sideways() {
+                return zFixed;
+            }
+
+            @Override
+            public dev.tetraform.math.BlockPos4 at(int x, int y, int z) {
+                return new dev.tetraform.math.BlockPos4(x, y, zFixed, z);
+            }
+
+            @Override
             public BlockState get(int x, int y, int z) {
                 return w.level().getBlock(x, y, zFixed, z);
             }
 
             @Override
-            public boolean set(int x, int y, int z, BlockState state, boolean notify) {
-                return w.setBlock(new dev.tetraform.math.BlockPos4(x, y, zFixed, z), state, notify);
+            public boolean set(int x, int y, int z, BlockState state, int flags) {
+                return w.setBlock(new dev.tetraform.math.BlockPos4(x, y, zFixed, z), state, flags);
             }
 
             @Override
@@ -260,10 +317,63 @@ public final class Access4 {
                 Double mw = w.menuSlice(sp);
                 if (mw != null) return server(w, mw);
             }
-            return server(w, W4.get(e));
+            return server(w, W4.get(e), false, e instanceof net.minecraft.world.entity.animal.Animal);
         }
         if (Hooks4Client.isLocalPlayer(e)) return clientRender.get();
         return clientSlice.apply(W4.get(e));
+    }
+
+    /** Reads blocks through a view (no writes): see {@link View4}. */
+    public static Mapper view(View4 v) {
+        return new Mapper() {
+            @Override
+            public BlockState get(int x, int y, int z) {
+                return v.seen(v.level.getBlock(v.cell(x, y, z)));
+            }
+
+            @Override
+            public boolean set(int x, int y, int z, BlockState state, int flags) {
+                return false;
+            }
+
+            @Override
+            public int surface(int x, int z) {
+                var p = v.cell(x, 0, z);
+                return v.level.heightAt(p.x(), p.z(), p.w());
+            }
+
+            @Override
+            public View4 view() {
+                return v;
+            }
+        };
+    }
+
+    // ------------------------------------------------------------------ entities
+
+    private static final ThreadLocal<Boolean> ANY_W = ThreadLocal.withInitial(() -> false);
+
+    /** Runs {@code s} with entity searches seeing every W layer (they normally stay in the running slice). */
+    public static <T> T anyW(java.util.function.Supplier<T> s) {
+        boolean prev = ANY_W.get();
+        ANY_W.set(true);
+        try {
+            return s.get();
+        } finally {
+            ANY_W.set(prev);
+        }
+    }
+
+    /**
+     * Whether something running in slice {@code m} can find {@code e}: only if its body reaches that W. Animals notice
+     * their own kind and people a little further off (see {@code TargetingSliceMixin}).
+     */
+    public static boolean findable(Mapper m, Entity e) {
+        if (ANY_W.get()) return true;
+        double w = m.w();
+        if (Double.isNaN(w)) return true;
+        double reach = m.wide() ? 2.5 : 0.5;
+        return Math.abs(W4.get(e) - w) < reach + e.getBbWidth() / 2;
     }
 
     public static BlockPos pos(int x, int y, int z) {

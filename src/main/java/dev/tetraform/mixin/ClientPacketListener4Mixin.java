@@ -33,4 +33,11 @@ public abstract class ClientPacketListener4Mixin {
     private void tetraform$center(ClientboundSetChunkCacheCenterPacket packet, CallbackInfo ci) {
         if (tetraform$in4D()) ci.cancel();
     }
+
+    /** Vanilla teleports speak of world x, y, z; the player goes on being where their 4D position is drawn. */
+    @Inject(method = "handleMovePlayer", at = @At("TAIL"))
+    private void tetraform$moved(net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket packet, CallbackInfo ci) {
+        var p = Minecraft.getInstance().player;
+        if (p != null && dev.tetraform.client.ClientState4.active && dev.tetraform.client.ClientState4.hasPos && !p.isPassenger()) dev.tetraform.client.Movement4.mirror(p);
+    }
 }

@@ -25,6 +25,8 @@ public abstract class LocalPlayerSendPositionMixin {
         LocalPlayer self = (LocalPlayer) (Object) this;
         tetraform$swapped = ClientState4.active && ClientState4.hasPos;
         if (!tetraform$swapped) return;
+        dev.tetraform.client.Movement4.pull(self);
+        dev.tetraform.client.Movement4.send(self);
         tetraform$rx = self.getX();
         tetraform$ry = self.getY();
         tetraform$rz = self.getZ();
@@ -36,5 +38,16 @@ public abstract class LocalPlayerSendPositionMixin {
         if (!tetraform$swapped) return;
         ((LocalPlayer) (Object) this).setPosRaw(tetraform$rx, tetraform$ry, tetraform$rz);
         tetraform$swapped = false;
+    }
+
+    @Inject(method = "rideTick", at = @At("TAIL"))
+    private void tetraform$ride(CallbackInfo ci) {
+        dev.tetraform.client.Movement4.onRide((LocalPlayer) (Object) this);
+    }
+
+    /** The server answers a click on a 4D command block with what is in it; the client has only a stand-in. */
+    @Inject(method = "openCommandBlock", at = @At("HEAD"), cancellable = true)
+    private void tetraform$commandBlock(CallbackInfo ci) {
+        if (ClientState4.active) ci.cancel();
     }
 }

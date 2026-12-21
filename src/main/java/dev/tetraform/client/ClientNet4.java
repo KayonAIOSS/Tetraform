@@ -48,7 +48,7 @@ public final class ClientNet4 {
             int[] st = p.states();
             for (int i = 0; i < pos.length; i++) {
                 BlockPos4 b = BlockPos4.of(pos[i]);
-                ClientState4.LEVEL.setClient(b, Block.stateById(st[i]));
+                Space4.serverBlock(b, Block.stateById(st[i]));
             }
         });
         e.register(Net4.Teleport4S2C.TYPE, (p, ctx) -> {
@@ -59,8 +59,6 @@ public final class ClientNet4 {
             }
             ClientState4.teleportSeq = p.seq();
             ClientState4.pos = new Vec4(p.x(), p.y(), p.z(), p.w());
-            ClientState4.prevPos = ClientState4.pos;
-            ClientState4.vel = Vec4.ZERO;
             SliceFrame f = new SliceFrame(p.frame());
             f.orthonormalize();
             ClientState4.setZW(f.zwAngle());
@@ -68,14 +66,15 @@ public final class ClientNet4 {
             SliceManager.forceRemesh();
             Movement4.forceSend();
             var player = Minecraft.getInstance().player;
-            if (player != null) Movement4.mirror(player);
+            if (player != null) {
+                player.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+                Movement4.stop();
+                Movement4.mirror(player);
+            }
         });
         e.register(Net4.OpenCommandBlock4S2C.TYPE, (p, ctx) -> CommandBlockScreen4.open(p));
-        e.register(Net4.StartUse4S2C.TYPE, (p, ctx) -> {
-            var player = net.minecraft.client.Minecraft.getInstance().player;
-            var hand = p.offhand() ? net.minecraft.world.InteractionHand.OFF_HAND : net.minecraft.world.InteractionHand.MAIN_HAND;
-            if (player != null && !player.isUsingItem() && !player.getItemInHand(hand).isEmpty()) player.startUsingItem(hand);
-        });
+        e.register(Net4.Ack4S2C.TYPE, (p, ctx) -> Space4.settle(p.seq()));
+        e.register(Net4.Fx4S2C.TYPE, (p, ctx) -> Space4.effect(p));
         e.register(Net4.Impulse4S2C.TYPE, (p, ctx) -> Movement4.addImpulse(new Vec4(p.x(), p.y(), p.z(), p.w())));
     }
 

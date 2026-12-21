@@ -52,18 +52,89 @@ public final class ServerWorld4 {
     private final Map<UUID, Tracker> trackers = new HashMap<>();
     private final Map<Long, BlockEntities4.BE4> blockEntities = new HashMap<>();
     private final Set<Long> changedBlocks = new LinkedHashSet<>();
-    private final PriorityQueue<Scheduled> scheduled = new PriorityQueue<>();
-    private final Set<Long> scheduledKeys = new HashSet<>();
+    private final Queue4<Block> blockTicks = new Queue4<>();
+    private final Queue4<net.minecraft.world.level.material.Fluid> fluidTicks = new Queue4<>();
     private long tick;
 
-    private record Scheduled(long at, long pos, int seq) implements Comparable<Scheduled> {
-        public int compareTo(Scheduled o) {
-            int c = Long.compare(at, o.at);
-            return c != 0 ? c : Integer.compare(seq, o.seq);
+    /**
+     * Scheduled ticks with vanilla's rules (its LevelTicks): one per place and block, by time, then priority, then the
+     * order they were asked for; everything due in a tick is taken out first and then run.
+     */
+    private static final class Queue4<T> {
+        private record Key(long pos, Object type) {}
+
+        private record Entry(long at, int priority, long seq, Key key) implements Comparable<Entry> {
+            public int compareTo(Entry o) {
+                int c = Long.compare(at, o.at);
+                if (c == 0) c = Integer.compare(priority, o.priority);
+                return c != 0 ? c : Long.compare(seq, o.seq);
+            }
+        }
+
+        private final PriorityQueue<Entry> queue = new PriorityQueue<>();
+        private final Set<Key> keys = new HashSet<>();
+        private final ArrayDeque<Entry> due = new ArrayDeque<>();
+        private final Set<Key> dueKeys = new HashSet<>();
+        private long seq;
+
+        void add(long pos, T type, long at, int priority) {
+            Key k = new Key(pos, type);
+            if (keys.add(k)) queue.add(new Entry(at, priority, seq++, k));
+        }
+
+        boolean has(long pos, Object type) {
+            return keys.contains(new Key(pos, type));
+        }
+
+        boolean due(long pos, Object type) {
+            return dueKeys.contains(new Key(pos, type));
+        }
+
+        /** What is waiting in one column. */
+        net.minecraft.nbt.ListTag save(long column, long now, java.util.function.Function<Object, String> name) {
+            net.minecraft.nbt.ListTag out = new net.minecraft.nbt.ListTag();
+            List<Entry> all = new ArrayList<>();
+            for (Entry e : queue) {
+                BlockPos4 p = BlockPos4.of(e.key.pos);
+                if (Column4.key(p.x() >> 4, p.z() >> 4, p.w() >> 4) == column) all.add(e);
+            }
+            Collections.sort(all);
+            for (Entry e : all) {
+                CompoundTag t = new CompoundTag();
+                t.putLong("pos", e.key.pos);
+                t.putString("type", name.apply(e.key.type));
+                t.putInt("in", (int) (e.at - now));
+                t.putInt("priority", e.priority);
+                out.add(t);
+            }
+            return out;
+        }
+
+        void drop(java.util.function.LongPredicate at) {
+            queue.removeIf(e -> at.test(e.key.pos) && keys.remove(e.key));
+        }
+
+        /** At most 65536 a tick, like vanilla, and about 15 ms: a flood slows down rather than stalling the server. */
+        @SuppressWarnings("unchecked")
+        void run(long now, java.util.function.BiConsumer<BlockPos4, T> run) {
+            long deadline = System.nanoTime() + 15_000_000L;
+            while (!queue.isEmpty() && queue.peek().at <= now && due.size() < 65536) {
+                Entry e = queue.poll();
+                keys.remove(e.key);
+                due.add(e);
+                dueKeys.add(e.key);
+            }
+            for (int n = 0; !due.isEmpty() && ((++n & 63) != 0 || System.nanoTime() < deadline); ) {
+                Entry e = due.poll();
+                dueKeys.remove(e.key);
+                run.accept(BlockPos4.of(e.key.pos), (T) e.key.type);
+            }
+            // out of time: the rest comes first next tick
+            for (Entry e : due) if (keys.add(e.key)) queue.add(e);
+            due.clear();
+            dueKeys.clear();
         }
     }
-
-    private int seq;
 
     private static final class Tracker {
         final Set<Long> sent = new HashSet<>();
@@ -164,6 +235,7 @@ public final class ServerWorld4 {
     public RandomSource random() { return random; }
     public TerrainGenerator4 generator() { return generator; }
     public long gameTick() { return tick; }
+    public Behaviors4 behaviors() { return behaviors; }
 
     // ------------------------------------------------------------------ players
 
@@ -188,10 +260,6 @@ public final class ServerWorld4 {
             if (d < bd) { bd = d; best = p; }
         }
         return best;
-    }
-
-    public void knockPlayer(ServerPlayer p, Vec4 impulse) {
-        PacketDistributor.sendToPlayer(p, new Net4.Impulse4S2C(impulse.x(), Math.max(impulse.y(), 0.25), impulse.z(), impulse.w()));
     }
 
     /** Ensures the spawn columns exist and returns a safe surface position. */
@@ -296,7 +364,7 @@ public final class ServerWorld4 {
         PlayerState4 st = state(p);
         if (!st.dimension.equals(p.level().dimension().identifier().toString())) return;
         if (m.teleportSeq() != st.teleportSeq) return; // sent before the client saw the latest teleport
-        Vec4 np =new Vec4(m.x(), m.y(), m.z(), m.w());
+        Vec4 np = new Vec4(m.x(), m.y(), m.z(), m.w());
         if (!Double.isFinite(np.lengthSqr())) return;
         double moved = np.distance(st.pos);
         long dt = Math.max(1, w.tick - st.lastUpdate);
@@ -305,6 +373,9 @@ public final class ServerWorld4 {
             w.sendTeleport(p, false);
             return;
         }
+        // vanilla counts the walk through x and z (hunger, statistics); add what the step through W makes it longer
+        double flat = Math.hypot(np.x() - st.pos.x(), np.z() - st.pos.z()), dw = np.w() - st.pos.w();
+        if (dw != 0 && moved < 4 && !p.isPassenger()) p.checkMovementStatistics(Math.sqrt(flat * flat + dw * dw) - flat, 0, 0);
         st.pos = np;
         W4.set(p, np.w());
         SliceFrame f = new SliceFrame(m.frame());
@@ -396,7 +467,7 @@ public final class ServerWorld4 {
                 && s.getValue(net.minecraft.world.level.block.LiquidBlock.LEVEL) != 0;
     }
 
-    /** Scheduled ticks are not saved, so flowing fluid in a freshly loaded column is re-scheduled to settle. */
+    /** Flowing fluid in a column that joins the world gets to settle: the generator leaves some of it hanging. */
     private void resumeFluids(Column4 c) {
         for (int sy = 0; sy < Column4.SECTIONS; sy++) {
             Section4 sec = c.section(sy);
@@ -404,7 +475,7 @@ public final class ServerWorld4 {
             for (int i = 0; i < Section4.VOLUME; i++) {
                 if (!flowing(sec.get(i))) continue;
                 int lx = i & 15, lz = (i >> 4) & 15, ly = (i >> 8) & 15, lw = (i >> 12) & 15;
-                schedule(new BlockPos4((c.cx << 4) + lx, sy * 16 + ly, (c.cz << 4) + lz, (c.cw << 4) + lw), 5 + random.nextInt(10));
+                scheduleFluid(new BlockPos4((c.cx << 4) + lx, sy * 16 + ly, (c.cz << 4) + lz, (c.cw << 4) + lw), sec.get(i).getFluidState().getType(), 5 + random.nextInt(10));
             }
         }
     }
@@ -522,7 +593,13 @@ public final class ServerWorld4 {
         return level4.getBlock(p);
     }
 
+    /** Sets a block with full updates, or ({@code notify} false) silently. */
     public boolean setBlock(BlockPos4 p, BlockState state, boolean notify) {
+        return setBlock(p, state, notify ? Block.UPDATE_ALL : Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SKIP_ON_PLACE);
+    }
+
+    /** Vanilla's {@code Level.setBlock} with its update flags. */
+    public boolean setBlock(BlockPos4 p, BlockState state, int flags) {
         if (p.y() < 0 || p.y() >= Column4.HEIGHT) return false;
         Column4 c = level4.getColumnAt(p.x(), p.z(), p.w());
         if (c == null) return false;
@@ -546,16 +623,13 @@ public final class ServerWorld4 {
                 for (int i = 0; i < ct.inventory.getContainerSize(); i++) dropItem(p.center(), ct.inventory.getItem(i));
             } else if (be instanceof BlockEntities4.Vanilla4 v) {
                 // vanilla drops container contents etc. here; it runs in the block's slice so drops get its W
-                Access4.inSlice(this, p.w() + 0.5, () -> v.be.preRemoveSideEffects(new net.minecraft.core.BlockPos(p.x(), p.y(), p.z()), old));
+                if ((flags & Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS) == 0) Access4.inSlice(this, p.w() + 0.5, () -> v.be.preRemoveSideEffects(new net.minecraft.core.BlockPos(p.x(), p.y(), p.z()), old));
                 v.be.setRemoved();
                 tickersDirty = true;
             }
             if (BlockEntities4.needsEntity(state)) attach(BlockEntities4.create(p, state, level), c);
         }
-        if (notify) {
-            behaviors.onChanged(p, old, state);
-            for (Direction4 d : Direction4.VALUES) behaviors.neighborChanged(p.relative(d), p);
-        }
+        behaviors.onChanged(p, old, state, flags);
         return true;
     }
 
@@ -684,38 +758,6 @@ public final class ServerWorld4 {
     }
 
     /**
-     * Vanilla's "entity is inside this block" for players, against the 4D blocks their body overlaps: portals
-     * (nether, end, gateways), fire, cactus, berry bushes, cobwebs, powder snow... each in its own slice.
-     */
-    private void insideBlocks(ServerPlayer p) {
-        if (p.isSpectator() || !p.isAlive()) return;
-        PlayerState4 st = state(p);
-        Vec4 c = st.pos;
-        int x0 = (int) Math.floor(c.x() - 0.3), x1 = (int) Math.floor(c.x() + 0.3);
-        int y0 = (int) Math.floor(c.y()), y1 = (int) Math.floor(c.y() + 1.79);
-        int z0 = (int) Math.floor(c.z() - 0.3), z1 = (int) Math.floor(c.z() + 0.3);
-        int w0 = (int) Math.floor(c.w() - 0.3), w1 = (int) Math.floor(c.w() + 0.3);
-        double depth = st.frame.depthOf(c);
-        for (int w = w0; w <= w1; w++) for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
-            BlockState s = level4.getBlock(x, y, z, w);
-            if (s.isAir() || s.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock) continue;
-            // only blocks drawn in the player's own slice touch them (a portal one layer over along the hidden
-            // axis is invisible, so it must not take you anywhere)
-            if (!dev.tetraform.entity.Physics4.onSlice(st.frame, dev.tetraform.math.AABB4.unitBlock(new BlockPos4(x, y, z, w)), depth, depth)) continue;
-            // and, like vanilla, only when the body overlaps the block's actual shape (a portal sheet is thin)
-            var shape = s.getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
-            if (!shape.isEmpty()) {
-                var b = shape.bounds();
-                if (!(c.x() + 0.3 > x + b.minX && c.x() - 0.3 < x + b.maxX && c.y() + 1.8 > y + b.minY && c.y() < y + b.maxY
-                        && c.z() + 0.3 > z + b.minZ && c.z() - 0.3 < z + b.maxZ)) continue;
-            }
-            final int fx = x, fy = y, fz = z;
-            Access4.inSlice(this, w + 0.5, () -> s.entityInside(level, new net.minecraft.core.BlockPos(fx, fy, fz), p,
-                    net.minecraft.world.entity.InsideBlockEffectApplier.NOOP, true));
-        }
-    }
-
-    /**
      * Vanilla's "player touches nearby entities" (picking up items, XP orbs and arrows), done around the player's
      * true 4D position: their vanilla position is their on-screen one, which differs from the world position once
      * the view is turned into W. Reach is vanilla's: the body inflated by 1 sideways (here x, z and W) and 0.5 up
@@ -814,6 +856,7 @@ public final class ServerWorld4 {
         }
         try {
             net.minecraft.nbt.CompoundTag root = net.minecraft.nbt.NbtIo.readCompressed(f, net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+            loadTicks(root);
             net.minecraft.nbt.ListTag list = root.getListOrEmpty("entries");
             for (int i = 0; i < list.size(); i++) {
                 net.minecraft.nbt.CompoundTag e = list.getCompoundOrEmpty(i);
@@ -945,10 +988,28 @@ public final class ServerWorld4 {
             e.put("data", out.buildResult());
             list.add(e);
         }
-        if (list.isEmpty()) return null;
+        var bt = blockTicks.save(c.key(), tick, b -> net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey((Block) b).toString());
+        var ft = fluidTicks.save(c.key(), tick, f -> net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey((net.minecraft.world.level.material.Fluid) f).toString());
+        if (list.isEmpty() && bt.isEmpty() && ft.isEmpty()) return null;
         net.minecraft.nbt.CompoundTag root = new net.minecraft.nbt.CompoundTag();
         root.put("entries", list);
+        root.put("block_ticks", bt);
+        root.put("fluid_ticks", ft);
         return root;
+    }
+
+    /** Repeaters, buttons, sand and the like that were waiting when the column was saved go on waiting. */
+    private void loadTicks(net.minecraft.nbt.CompoundTag root) {
+        for (net.minecraft.nbt.Tag x : root.getListOrEmpty("block_ticks")) {
+            if (!(x instanceof CompoundTag t)) continue;
+            net.minecraft.core.registries.BuiltInRegistries.BLOCK.getOptional(net.minecraft.resources.Identifier.tryParse(t.getStringOr("type", "")))
+                    .ifPresent(b -> blockTicks.add(t.getLongOr("pos", 0), b, tick + Math.max(1, t.getIntOr("in", 1)), t.getIntOr("priority", 0)));
+        }
+        for (net.minecraft.nbt.Tag x : root.getListOrEmpty("fluid_ticks")) {
+            if (!(x instanceof CompoundTag t)) continue;
+            net.minecraft.core.registries.BuiltInRegistries.FLUID.getOptional(net.minecraft.resources.Identifier.tryParse(t.getStringOr("type", "")))
+                    .ifPresent(f -> fluidTicks.add(t.getLongOr("pos", 0), f, tick + Math.max(1, t.getIntOr("in", 1)), t.getIntOr("priority", 0)));
+        }
     }
 
     private boolean hasVanillaEntities(Column4 c) {
@@ -990,54 +1051,57 @@ public final class ServerWorld4 {
     // ------------------------------------------------------------------ scheduled ticks from vanilla code
 
     private final class Ticks4<T> extends net.minecraft.world.ticks.LevelTicks<T> {
-        private final int w;
+        private final Access4.Mapper m;
+        private final boolean fluid;
 
-        Ticks4(double wCoord) {
+        Ticks4(Access4.Mapper m, boolean fluid) {
             super(k -> true);
-            this.w = (int) Math.floor(wCoord);
+            this.m = m;
+            this.fluid = fluid;
         }
 
         @Override
         public void schedule(net.minecraft.world.ticks.ScheduledTick<T> t) {
             long delay = t.triggerTick() - level.getGameTime();
-            ServerWorld4.this.schedule(new BlockPos4(t.pos().getX(), t.pos().getY(), t.pos().getZ(), w), (int) Math.max(1, delay));
+            var p = m.at(t.pos().getX(), t.pos().getY(), t.pos().getZ());
+            if (t.type() instanceof net.minecraft.world.level.material.Fluid f) fluidTicks.add(p.asLong(), f, tick + Math.max(1, delay), t.priority().getValue());
+            else if (t.type() instanceof Block b) blockTicks.add(p.asLong(), b, tick + Math.max(1, delay), t.priority().getValue());
         }
 
         @Override
         public boolean hasScheduledTick(net.minecraft.core.BlockPos pos, T type) {
-            return scheduledKeys.contains(new BlockPos4(pos.getX(), pos.getY(), pos.getZ(), w).asLong());
+            return (fluid ? fluidTicks : blockTicks).has(m.at(pos.getX(), pos.getY(), pos.getZ()).asLong(), type);
         }
 
         @Override
         public boolean willTickThisTick(net.minecraft.core.BlockPos pos, T type) {
-            return false;
+            return (fluid ? fluidTicks : blockTicks).due(m.at(pos.getX(), pos.getY(), pos.getZ()).asLong(), type);
         }
     }
 
-    public net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.block.Block> ticks4(double wCoord) {
-        return new Ticks4<>(wCoord);
+    public net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.block.Block> ticks4(Access4.Mapper m) {
+        return new Ticks4<>(m, false);
     }
 
-    public net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks4(double wCoord) {
-        return new Ticks4<>(wCoord);
+    public net.minecraft.world.ticks.LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks4(Access4.Mapper m) {
+        return new Ticks4<>(m, true);
+    }
+
+    public void scheduleFluid(BlockPos4 p, net.minecraft.world.level.material.Fluid f, int delay) {
+        fluidTicks.add(p.asLong(), f, tick + Math.max(1, delay), 0);
     }
 
     public void schedule(BlockPos4 p, int delay) {
-        long k = p.asLong();
-        if (scheduledKeys.add(k)) scheduled.add(new Scheduled(tick + Math.max(1, delay), k, seq++));
+        blockTicks.add(p.asLong(), getBlock(p).getBlock(), tick + Math.max(1, delay), 0);
     }
 
     private void runScheduled() {
-        // At most 4096 ticks and ~15 ms per server tick; anything left over runs next tick, so a large fluid
-        // or redstone event slows down instead of stalling the server.
-        int budget = 4096;
-        long deadline = System.nanoTime() + 15_000_000L;
-        while (!scheduled.isEmpty() && scheduled.peek().at <= tick && budget-- > 0 && ((budget & 63) != 0 || System.nanoTime() < deadline)) {
-            Scheduled s = scheduled.poll();
-            scheduledKeys.remove(s.pos);
-            BlockPos4 p = BlockPos4.of(s.pos);
-            if (level4.isLoaded(p.x(), p.z(), p.w())) behaviors.scheduledTick(p);
-        }
+        blockTicks.run(tick, (p, b) -> {
+            if (level4.isLoaded(p.x(), p.z(), p.w()) && getBlock(p).is(b)) behaviors.scheduledTick(p);
+        });
+        fluidTicks.run(tick, (p, f) -> {
+            if (level4.isLoaded(p.x(), p.z(), p.w()) && getBlock(p).getFluidState().is(f)) behaviors.fluidTick(p);
+        });
     }
 
     private void flushBlockUpdates() {
@@ -1076,7 +1140,7 @@ public final class ServerWorld4 {
     public List<net.minecraft.world.entity.Entity> entitiesIn(AABB4 box) {
         List<net.minecraft.world.entity.Entity> out = new ArrayList<>();
         net.minecraft.world.phys.AABB a3 = new net.minecraft.world.phys.AABB(box.minX(), box.minY(), box.minZ(), box.maxX(), box.maxY(), box.maxZ());
-        for (net.minecraft.world.entity.Entity e : level.getEntities((net.minecraft.world.entity.Entity) null, a3, x -> true)) {
+        for (net.minecraft.world.entity.Entity e : Access4.anyW(() -> level.getEntities((net.minecraft.world.entity.Entity) null, a3, x -> true))) {
             double w = W4.get(e), hw = e.getBbWidth() / 2;
             if (w + hw > box.minW() && w - hw < box.maxW()) out.add(e);
         }
@@ -1166,8 +1230,8 @@ public final class ServerWorld4 {
         if (animal.isInLove()) {
             net.minecraft.world.entity.animal.Animal best = null;
             double bd = Double.MAX_VALUE;
-            for (var other : level.getEntitiesOfClass(animal.getClass(), animal.getBoundingBox().inflate(8.0),
-                    o -> o != animal && o.isInLove() && Math.abs(W4.get(o) - w) <= 2.5)) {
+            for (var other : Access4.anyW(() -> level.getEntitiesOfClass(animal.getClass(), animal.getBoundingBox().inflate(8.0),
+                    o -> o != animal && o.isInLove() && Math.abs(W4.get(o) - w) <= 2.5))) {
                 double d = other.distanceToSqr(animal);
                 if (d < bd) {
                     bd = d;
@@ -1194,8 +1258,69 @@ public final class ServerWorld4 {
         return !e.onGround() || BlockShapes4.collision(level4.getBlock(below)) != null;
     }
 
+    /** A TNT-like explosion ({@code Explosion4Mixin} makes vanilla's explosions four-dimensional). */
     public void explodeAt(Vec4 pos, float power) {
-        behaviors.explode(pos, power);
+        Access4.inSlice(this, pos.w(), () -> level.explode(null, pos.x(), pos.y(), pos.z(), power, net.minecraft.world.level.Level.ExplosionInteraction.TNT));
+    }
+
+    // ------------------------------------------------------------------ block events (pistons, note blocks, chest lids)
+
+    private record BlockEvent4(BlockPos4 pos, Block block, int a, int b) {}
+
+    private final java.util.LinkedHashSet<BlockEvent4> blockEvents = new java.util.LinkedHashSet<>();
+
+    public void blockEvent(BlockPos4 p, Block block, int a, int b) {
+        blockEvents.add(new BlockEvent4(p, block, a, b));
+    }
+
+    private void runBlockEvents() {
+        for (int left = 65536; !blockEvents.isEmpty() && left > 0; left--) {
+            BlockEvent4 e = blockEvents.removeFirst();
+            BlockPos4 p = e.pos;
+            if (!level4.isLoaded(p.x(), p.z(), p.w())) continue;
+            var bp = new net.minecraft.core.BlockPos(p.x(), p.y(), p.z());
+            Access4.inSlice(this, p.w() + 0.5, () -> {
+                BlockState s = getBlock(p);
+                if (s.is(e.block) && s.triggerEvent(level, bp, e.a, e.b)) {
+                    server.getPlayerList().broadcast(null, p.x(), p.y(), p.z(), 64, level.dimension(),
+                            new net.minecraft.network.protocol.game.ClientboundBlockEventPacket(bp, e.block, e.a, e.b));
+                }
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------ bodies pushed along W
+
+    private final Map<net.minecraft.world.entity.Entity, Double> wPush = new WeakHashMap<>();
+
+    /** Gives an entity speed along W: a blast or a blow from a neighbouring layer. */
+    public void pushW(net.minecraft.world.entity.Entity e, double v) {
+        if (Math.abs(v) < 1.0E-3) return;
+        if (e instanceof ServerPlayer p) PacketDistributor.sendToPlayer(p, new Net4.Impulse4S2C(0, 0, 0, v));
+        else if (e instanceof net.minecraft.world.entity.projectile.Projectile) {
+            e.setData(Tetraform.PROJECTILE_VW.get(), (e.hasData(Tetraform.PROJECTILE_VW.get()) ? e.getData(Tetraform.PROJECTILE_VW.get()) : 0.0) + v);
+        } else wPush.merge(e, v, Double::sum);
+    }
+
+    /** Slides pushed bodies along W with the friction their x and z motion has, until they stop or meet a block. */
+    private void tickPushes() {
+        for (var it = wPush.entrySet().iterator(); it.hasNext(); ) {
+            var en = it.next();
+            var e = en.getKey();
+            double v = en.getValue(), w = W4.get(e);
+            AABB4 box = box4(e, w + v);
+            if (e.isRemoved() || e.level() != level || Math.abs(v) < 0.003 || !level4.collisions(box.inflate(-0.01)).isEmpty()) {
+                it.remove();
+                continue;
+            }
+            W4.set(e, w + v);
+            en.setValue(v * (e.isInWater() ? 0.8 : e.onGround() ? 0.546 : 0.91));
+        }
+    }
+
+    private static AABB4 box4(net.minecraft.world.entity.Entity e, double w) {
+        var b = e.getBoundingBox();
+        return new AABB4(b.minX, b.minY, b.minZ, w - e.getBbWidth() / 2, b.maxX, b.maxY, b.maxZ, w + e.getBbWidth() / 2);
     }
 
     // ------------------------------------------------------------------ actions
@@ -1231,11 +1356,6 @@ public final class ServerWorld4 {
         }
     }
 
-    public static void handleAction(ServerPlayer p, Net4.Action4C2S a) {
-        ServerWorld4 w = get(p.level());
-        if (w != null) w.behaviors.handleAction(p, a);
-    }
-
     // ------------------------------------------------------------------ tick & save
 
     public void tick() {
@@ -1244,12 +1364,13 @@ public final class ServerWorld4 {
         for (ServerPlayer p : level.players()) {
             Tracker t = trackers.computeIfAbsent(p.getUUID(), u -> new Tracker());
             updateTracker(p, t);
-            insideBlocks(p);
             touchEntities(p);
         }
         runScheduled();
-        tickBlockEntities();
         randomTicks();
+        runBlockEvents();
+        tickPushes();
+        tickBlockEntities();
         Mobs4.tick(this, tick);
         flushBlockUpdates();
         if (tick % 200 == 0) unloadStale();
@@ -1264,6 +1385,12 @@ public final class ServerWorld4 {
             Column4 uc = e.getValue();
             blockEntities.values().removeIf(be -> be.pos.x() >> 4 == uc.cx && be.pos.z() >> 4 == uc.cz && be.pos.w() >> 4 == uc.cw);
             it.remove();
+            java.util.function.LongPredicate gone = l -> {
+                BlockPos4 q = BlockPos4.of(l);
+                return q.x() >> 4 == uc.cx && q.z() >> 4 == uc.cz && q.w() >> 4 == uc.cw;
+            };
+            blockTicks.drop(gone);
+            fluidTicks.drop(gone);
             emitterCache.remove(e.getKey());
             indexPortals(uc, false);
         }

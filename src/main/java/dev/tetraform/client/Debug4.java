@@ -102,7 +102,7 @@ public final class Debug4 {
     }
 
     public static void lookingAt(DebugScreenDisplayer d, DebugEntryLookingAt entry) {
-        Level4.Hit hit = ClientState4.target;
+        var hit = ClientState4.target;
         List<String> out = new ArrayList<>();
         boolean fluid = entry.group() == DebugEntryLookingAt.FLUID_GROUP;
         boolean tags = entry instanceof DebugEntryLookingAt.DebugEntryLookingAtTags<?>;
