@@ -27,7 +27,7 @@ public abstract class ChunkVertexConsumer4Mixin implements QuadTarget {
     @Shadow private TranslucentGeometryCollector collector;
 
     @Override
-    public void tetraform$quad(float[] x, float[] y, float[] z, float[] u, float[] v, int argb, int light, int facing,
+    public void tetraform$quad(float[] x, float[] y, float[] z, float[] u, float[] v, int argb, int light, float[] ao, int[] lights, int facing,
                                TextureAtlasSprite sprite, BlockState block, boolean fluid, int cx, int cy, int cz) {
         int abgr = argb & 0xFF00FF00 | (argb & 0xFF) << 16 | argb >> 16 & 0xFF;
         for (int i = 0; i < 4; i++) {
@@ -35,11 +35,11 @@ public abstract class ChunkVertexConsumer4Mixin implements QuadTarget {
             q.x = x[i];
             q.y = y[i];
             q.z = z[i];
-            q.ao = 1f;
+            q.ao = ao == null ? 1f : ao[i];
             q.color = abgr;
             q.u = u[i];
             q.v = v[i];
-            q.light = light;
+            q.light = ao == null ? light : lights[i];
         }
         IrisCompat.tag(vertices, block, fluid, cx, cy, cz);
         ModelQuadFacing side = ModelQuadFacing.VALUES[facing];

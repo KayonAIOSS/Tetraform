@@ -50,7 +50,9 @@ public abstract class PlayerReach4Mixin {
         Player self = (Player) (Object) this;
         // the block's W: the slice being worked in (a block use, an open menu), else the player's own layer
         Access4.Mapper m = Access4.serverContext(self.level());
-        double cw = Math.floor(m != null && !Double.isNaN(m.w()) ? m.w() : eye.w());
+        var q = m == null ? null : m.at(pos.getX(), pos.getY(), pos.getZ());
+        double cw = q != null ? q.w() : Math.floor(eye.w());
+        if (q != null) pos = new BlockPos(q.x(), q.y(), q.z());
         double range = self.blockInteractionRange() + buffer;
         double d2 = tetraform$shift(new AABB(pos), eye).distanceToSqr(self.getEyePosition());
         double g = tetraform$gap(eye.w(), cw, cw + 1);

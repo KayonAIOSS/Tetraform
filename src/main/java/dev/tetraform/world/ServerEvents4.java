@@ -110,8 +110,14 @@ public final class ServerEvents4 {
                 && Projectiles4.fromTurnedSlice(pr0, sp0)) return;
         if (ctx != null && !(e instanceof ServerPlayer)) {
             Vec4 at = ctx.point(e.getX(), e.getY(), e.getZ());
-            if (!Double.isNaN(ctx.sideways())) e.setPos(at.x(), at.y(), at.z());
             W4.set(e, at.w());
+            if (!Double.isNaN(ctx.sideways())) {
+                // thrown by something that points along W: what vanilla calls z speed is W speed
+                e.setPos(at.x(), at.y(), at.z());
+                var v = e.getDeltaMovement();
+                e.setDeltaMovement(v.x, v.y, 0);
+                ctx.world().pushW(e, v.z);
+            }
             return;
         }
         net.minecraft.world.entity.Entity owner = null;

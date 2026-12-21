@@ -142,17 +142,21 @@ public final class Column4 {
 
     // ---- serialization ----
 
-    public byte[] toBytes() {
+    /** How the data starts: files name their blocks, packets number them. Older files start with cx, which is never this big. */
+    private static final int NAMED = 0x54345632, NUMBERED = 0x54344E45;
+
+    public byte[] toBytes(boolean file) {
         try {
             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(16384);
             try (java.io.DataOutputStream out = new java.io.DataOutputStream(new java.util.zip.DeflaterOutputStream(bos, new java.util.zip.Deflater(1), 8192))) {
+                out.writeInt(file ? NAMED : NUMBERED);
                 out.writeInt(cx);
                 out.writeInt(cz);
                 out.writeInt(cw);
                 int mask = 0;
                 for (int i = 0; i < SECTIONS; i++) if (sections[i] != null && !sections[i].isEmpty()) mask |= 1 << i;
                 out.writeShort(mask);
-                for (int i = 0; i < SECTIONS; i++) if ((mask & (1 << i)) != 0) sections[i].write(out);
+                for (int i = 0; i < SECTIONS; i++) if ((mask & (1 << i)) != 0) sections[i].write(out, file);
             }
             return bos.toByteArray();
         } catch (java.io.IOException e) {
@@ -162,9 +166,10 @@ public final class Column4 {
 
     public static Column4 fromBytes(byte[] bytes) {
         try (java.io.DataInputStream in = new java.io.DataInputStream(new java.util.zip.InflaterInputStream(new java.io.ByteArrayInputStream(bytes)))) {
-            Column4 c = new Column4(in.readInt(), in.readInt(), in.readInt());
+            int first = in.readInt(), format = first == NAMED ? 1 : first == NUMBERED ? 2 : 0;
+            Column4 c = new Column4(format == 0 ? first : in.readInt(), in.readInt(), in.readInt());
             int mask = in.readShort() & 0xFFFF;
-            for (int i = 0; i < SECTIONS; i++) if ((mask & (1 << i)) != 0) c.sections[i] = Section4.read(in);
+            for (int i = 0; i < SECTIONS; i++) if ((mask & (1 << i)) != 0) c.sections[i] = Section4.read(in, format);
             c.recomputeHeightmap();
             return c;
         } catch (java.io.IOException e) {

@@ -109,7 +109,7 @@ public abstract class ServerGamePacketListenerMixin {
             target = "Lnet/minecraft/network/protocol/game/ServerboundUseItemOnPacket;hitResult()Lnet/minecraft/world/phys/BlockHitResult;"))
     private BlockHitResult tetraform$useHit(ServerboundUseItemOnPacket packet, Operation<BlockHitResult> original) {
         var a = Actions4.current();
-        return a == null ? original.call(packet) : a.inLayer();
+        return a == null ? original.call(packet) : Actions4.hit(player);
     }
 
     @WrapOperation(method = "handleUseItemOn", at = @At(value = "INVOKE",
@@ -121,7 +121,7 @@ public abstract class ServerGamePacketListenerMixin {
         // a menu that was opened stays in this block's slice until it is closed
         var a = Actions4.current();
         var w = a == null ? null : ServerWorld4.getIfLoaded(p.level());
-        if (w != null && p.containerMenu != p.inventoryMenu) w.setMenuSlice(p, a.pos().w() + 0.5);
+        if (w != null && p.containerMenu != p.inventoryMenu) w.setMenuSlice(p, a.pos());
         return r;
     }
 
@@ -140,14 +140,14 @@ public abstract class ServerGamePacketListenerMixin {
             target = "Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket;getPos()Lnet/minecraft/core/BlockPos;"))
     private BlockPos tetraform$actionPos(ServerboundPlayerActionPacket packet, Operation<BlockPos> original) {
         var a = Actions4.current();
-        return a == null ? original.call(packet) : a.inLayer().getBlockPos();
+        return a == null ? original.call(packet) : Actions4.hit(player).getBlockPos();
     }
 
     @WrapOperation(method = "handlePlayerAction", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket;getDirection()Lnet/minecraft/core/Direction;"))
     private Direction tetraform$actionSide(ServerboundPlayerActionPacket packet, Operation<Direction> original) {
         var a = Actions4.current();
-        return a == null ? original.call(packet) : a.layerSide();
+        return a == null ? original.call(packet) : Actions4.hit(player).getDirection();
     }
 
     @WrapMethod(method = "handlePickItemFromBlock")
@@ -159,7 +159,7 @@ public abstract class ServerGamePacketListenerMixin {
             target = "Lnet/minecraft/network/protocol/game/ServerboundPickItemFromBlockPacket;pos()Lnet/minecraft/core/BlockPos;"))
     private BlockPos tetraform$pickPos(ServerboundPickItemFromBlockPacket packet, Operation<BlockPos> original) {
         var a = Actions4.current();
-        return a == null ? original.call(packet) : a.inLayer().getBlockPos();
+        return a == null ? original.call(packet) : Actions4.hit(player).getBlockPos();
     }
 
     /** The answer to the client's own block changes, sent after this tick's 4D block updates. */

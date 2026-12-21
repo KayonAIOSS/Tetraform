@@ -65,7 +65,7 @@ public final class BlockEntities4 {
     public static BE4 create(BlockPos4 pos, BlockState s, ServerLevel level) {
         if (s.getBlock() instanceof CommandBlock) return new CommandBlock4(pos);
         if (s.getBlock() instanceof EntityBlock eb) {
-            var be = eb.newBlockEntity(new net.minecraft.core.BlockPos(pos.x(), pos.y(), pos.z()), s);
+            var be = eb.newBlockEntity(AlongW.pos(pos, s), s);
             if (be != null) {
                 be.setLevel(level);
                 return new Vanilla4(pos, be);

@@ -38,7 +38,7 @@ public final class Net4 {
                         buf.writeVarInt(0);
                         buf.writeInt(ticket);
                     } else {
-                        byte[] d = v.column.toBytes();
+                        byte[] d = v.column.toBytes(false);
                         buf.writeVarInt(d.length);
                         buf.writeBytes(d);
                     }
@@ -177,6 +177,21 @@ public final class Net4 {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
+    /** A block starts to move on a piston: the client shows it moving and pushes its own player. */
+    public record Piston4S2C(long pos, int state, int facing, boolean extending, boolean source) implements CustomPacketPayload {
+        public static final Type<Piston4S2C> TYPE = typeOf("piston4");
+        public static final StreamCodec<RegistryFriendlyByteBuf, Piston4S2C> CODEC = StreamCodec.of(
+                (buf, v) -> {
+                    buf.writeLong(v.pos); buf.writeVarInt(v.state); buf.writeByte(v.facing | (v.extending ? 8 : 0) | (v.source ? 16 : 0));
+                },
+                buf -> {
+                    long p = buf.readLong();
+                    int s = buf.readVarInt(), b = buf.readByte();
+                    return new Piston4S2C(p, s, b & 7, (b & 8) != 0, (b & 16) != 0);
+                });
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
     // ---------------------------------------------------------------- server-bound
 
     public record SetCommandBlock4C2S(long pos, String command, int mode, boolean trackOutput, boolean conditional, boolean auto) implements CustomPacketPayload {
@@ -259,6 +274,7 @@ public final class Net4 {
         r.playToClient(OpenCommandBlock4S2C.TYPE, OpenCommandBlock4S2C.CODEC);
         r.playToClient(Ack4S2C.TYPE, Ack4S2C.CODEC);
         r.playToClient(Fx4S2C.TYPE, Fx4S2C.CODEC);
+        r.playToClient(Piston4S2C.TYPE, Piston4S2C.CODEC);
         r.playToServer(SetCommandBlock4C2S.TYPE, SetCommandBlock4C2S.CODEC, (p, ctx) -> {
             if (ctx.player() instanceof ServerPlayer sp) ServerWorld4.handleSetCommandBlock(sp, p);
         });

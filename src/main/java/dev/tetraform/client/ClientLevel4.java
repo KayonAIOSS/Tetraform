@@ -42,6 +42,7 @@ public final class ClientLevel4 extends Level4 {
         }
         if ((top + 1) * 16 > maxY) maxY = (top + 1) * 16;
         arrived(c, top);
+        epoch++; // whoever looked in between may have seen the old light
     }
 
     /** A column came or went: next to it faces appear or disappear, sky light changes 4 blocks in, block light 15. */
@@ -50,6 +51,16 @@ public final class ClientLevel4 extends Level4 {
         boolean glow = c.hasEmitters();
         int r = glow ? 14 : ColumnMesh.SKY_SPREAD + 1, yTop = Math.min(Column4.HEIGHT - 1, Math.max(0, top + 1) * 16 + 15);
         invalidate(x, x + 15, 0, yTop, z, z + 15, w, w + 15, r, true, glow);
+        if (!glow) {
+            boolean relit = false;
+            for (int i = 0; i < 27; i++) {
+                int cz = c.cz + i / 3 % 3 - 1, cw = c.cw + i / 9 - 1;
+                Column4 n = i == 13 ? null : getColumn(c.cx + i % 3 - 1, cz, cw);
+                if (n == null || !(n.clientData instanceof ColumnMesh m)) continue;
+                relit |= m.relight(this, Math.max(0, z - 14 - cz * 16), Math.min(15, z + 29 - cz * 16), Math.max(0, w - 14 - cw * 16), Math.min(15, w + 29 - cw * 16));
+            }
+            if (relit) r = 14;
+        }
         for (int sy = 0; sy <= top; sy++) {
             Section4 s = c.section(sy);
             if (s != null && !s.isEmpty()) SliceManager.markBox(x, x + 15, sy * 16, sy * 16 + 15, z, z + 15, w, w + 15);
@@ -65,6 +76,7 @@ public final class ClientLevel4 extends Level4 {
         int top = -1;
         for (int sy = 0; sy < Column4.SECTIONS; sy++) if (c.section(sy) != null && !c.section(sy).isEmpty()) top = sy;
         arrived(c, top);
+        epoch++; // whoever looked in between may have seen the old light
     }
 
     public void clear() {
@@ -100,6 +112,12 @@ public final class ClientLevel4 extends Level4 {
         boolean heights = ColumnMesh.stopsSky(old) != ColumnMesh.stopsSky(s), shade = heights || h0 != h1;
         boolean glow = l0 != l1;
         if (TurnStats.ENABLED) TurnStats.change(old, s, shade, glow);
+        // a wall more or less changes the light around it, as far as there is any
+        int reach = glow ? Math.max(l0, l1) : 0;
+        if (BlockShapes4.fullOpaque(old) != BlockShapes4.fullOpaque(s)) {
+            reach = Math.max(reach, knownLight(p));
+            for (dev.tetraform.math.Direction4 d : dev.tetraform.math.Direction4.VALUES) reach = Math.max(reach, knownLight(p.relative(d)));
+        }
         // the block's own column forgets its rows here (and its light sources or heights if they changed)
         ColumnMesh.of(c).invalidate(p.y() >> 4, p.y() >> 4, 0, -1, 0, -1, true, heights, glow);
         int r = 1, y0 = p.y() - 1, y1 = p.y() + 1;
@@ -110,12 +128,15 @@ public final class ClientLevel4 extends Level4 {
             y1 = Math.max(p.y() + 1, Math.max(h0, h1) + 1);
         }
         mark(p, y0, y1, r, heights, false);
-        if (glow) {
-            int g = Math.max(l0, l1) - 1;
-            mark(p, p.y() - g, p.y() + g, Math.max(1, g), false, true);
-        }
+        if (reach > 0) mark(p, p.y() - reach, p.y() + reach, reach, false, true);
+        epoch++; // again: whoever looked in between may have seen old rows or old light
         if (!s.isAir() && p.y() + 1 > maxY) maxY = Math.min(Column4.HEIGHT, (p.y() + 16) & ~15);
         return old;
+    }
+
+    private int knownLight(BlockPos4 p) {
+        Column4 c = getColumnAt(p.x(), p.z(), p.w());
+        return c == null || p.y() < 0 || p.y() >= Column4.HEIGHT ? 0 : ColumnMesh.of(c).knownLight(this, p.x(), p.y(), p.z(), p.w());
     }
 
     private void mark(BlockPos4 p, int y0, int y1, int r, boolean heights, boolean glow) {

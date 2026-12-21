@@ -40,6 +40,13 @@ public record Aim4(BlockPos cell, BlockPos4 pos, Direction4 face, Direction side
         return new BlockHitResult(new Vec3(pos.x() + fx, pos.y() + fy, pos.z() + gz), layerSide(), new BlockPos(pos.x(), pos.y(), pos.z()), inside);
     }
 
+    /** The hit in the sideways slice, for a block that points along W. */
+    public BlockHitResult sideways() {
+        Direction d = AlongW.dir(face, true);
+        return new BlockHitResult(new Vec3(pos.x() + fx, pos.y() + fy, pos.w() + (alongZ ? 0.5 : fz)), d != null ? d : Direction.UP,
+                new BlockPos(pos.x(), pos.y(), pos.w()), inside);
+    }
+
     /** Is this a side that the model doesn't have, because it looks along the horizontal axis the model isn't laid along? */
     public boolean crossways() {
         return face.axis >= 2 && face.axis != (alongZ ? 2 : 3);

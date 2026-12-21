@@ -131,12 +131,34 @@ public final class View4 {
         out[1] = hi;
     }
 
+    /** The piece of the line inside the unit square with its corner at (z, w), which may lie between blocks. */
+    public void rangeAt(double z, double w, double[] out) {
+        double lo = Double.NEGATIVE_INFINITY, hi = Double.POSITIVE_INFINITY, z0 = -s * depth, w0 = c * depth;
+        if (Math.abs(c) >= 1.0E-12) {
+            double a = (z - z0) / c, b = (z + 1 - z0) / c;
+            lo = Math.min(a, b);
+            hi = Math.max(a, b);
+        } else if (z0 < z || z0 >= z + 1) hi = Double.NEGATIVE_INFINITY;
+        if (Math.abs(s) >= 1.0E-12) {
+            double a = (w - w0) / s, b = (w + 1 - w0) / s;
+            lo = Math.max(lo, Math.min(a, b));
+            hi = Math.min(hi, Math.max(a, b));
+        } else if (w0 < w || w0 >= w + 1) hi = Double.NEGATIVE_INFINITY;
+        out[0] = lo;
+        out[1] = hi;
+    }
+
+    /** A block's shape as this view shows it: a piston or repeater that points out of the view is cut across. */
+    public VoxelShape seenShape(BlockState st, VoxelShape sh) {
+        return AlongW.hidden(st, alongZ) && AlongW.cut(st) ? AlongW.across(sh) : sh;
+    }
+
     // ------------------------------------------------------------------ collision
 
     public record Solid(VoxelShape shape, BlockPos4 pos, BlockState state) {}
 
     /** A block-local shape placed in the piece [u0, u1] of the slice. */
-    public void place(VoxelShape sh, int x, int y, double u0, double u1, List<AABB> out) {
+    public void place(VoxelShape sh, double x, double y, double u0, double u1, List<AABB> out) {
         double a = u0 + offZ, len = u1 - u0;
         for (AABB b : sh.toAabbs()) {
             double m0 = mirrored ? 1 - b.maxZ : b.minZ, m1 = mirrored ? 1 - b.minZ : b.maxZ;
@@ -164,7 +186,7 @@ public final class View4 {
                     if (st.isAir()) continue;
                     BlockPos p = new BlockPos(x, y, z);
                     if (onlySuffocating && !st.isSuffocating(EmptyBlockGetter.INSTANCE, p)) continue;
-                    VoxelShape sh = solidShape(st, p, ctx);
+                    VoxelShape sh = seenShape(st, solidShape(st, p, ctx));
                     if (sh.isEmpty()) continue;
                     if (sh == Shapes.block()) {
                         AABB b = new AABB(x + offX, y, u0 + offZ, x + 1 + offX, y + 1, u1 + offZ);
@@ -177,8 +199,16 @@ public final class View4 {
                 }
             }
         });
+        if (!onlySuffocating) moving.solids(this, box, out);
         return out;
     }
+
+    /** Installed by the client: blocks on their way with a piston. */
+    public interface Moving {
+        void solids(View4 v, AABB box, List<Solid> out);
+    }
+
+    public static volatile Moving moving = (v, box, out) -> {};
 
     private static VoxelShape solidShape(BlockState st, BlockPos p, CollisionContext ctx) {
         if (st.getBlock() instanceof LiquidBlock && !ctx.alwaysCollideWithFluid()) return Shapes.empty();
@@ -242,7 +272,7 @@ public final class View4 {
             BlockState st = level.getBlock(cell[0], cell[1], cell[2], cell[3]);
             if (!st.isAir()) {
                 BlockPos q = BlockShapes4.offsetPos(cell[0], cell[1], cell[2], cell[3]);
-                VoxelShape solid = shapes.get(st, EmptyBlockGetter.INSTANCE, q, ctx), liquid = Shapes.empty();
+                VoxelShape solid = seenShape(st, shapes.get(st, EmptyBlockGetter.INSTANCE, q, ctx)), liquid = Shapes.empty();
                 FluidState fl = st.getFluidState();
                 if (!fl.isEmpty() && fluids.canPick(fl)) {
                     boolean above = fl.getType().isSame(level.getBlock(cell[0], cell[1] + 1, cell[2], cell[3]).getFluidState().getType());

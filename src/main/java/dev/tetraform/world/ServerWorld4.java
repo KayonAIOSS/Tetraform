@@ -50,7 +50,8 @@ public final class ServerWorld4 {
 
     private final Map<Long, CompletableFuture<Column4>> loading = new HashMap<>();
     private final Map<UUID, Tracker> trackers = new HashMap<>();
-    private final Map<Long, BlockEntities4.BE4> blockEntities = new HashMap<>();
+    /** In the order they came, which is the order vanilla ticks them in (moving pistons depend on it). */
+    private final Map<Long, BlockEntities4.BE4> blockEntities = new LinkedHashMap<>();
     private final Set<Long> changedBlocks = new LinkedHashSet<>();
     private final Queue4<Block> blockTicks = new Queue4<>();
     private final Queue4<net.minecraft.world.level.material.Fluid> fluidTicks = new Queue4<>();
@@ -607,14 +608,16 @@ public final class ServerWorld4 {
         BlockState old = c.set(p.x() & 15, p.y(), p.z() & 15, p.w() & 15, state);
         if (old == state) return false;
         changedBlocks.add(p.asLong());
-        if (old.getLightEmission() != state.getLightEmission()) emitterCache.remove(c.key());
+        boolean glow = old.getLightEmission() != state.getLightEmission();
+        if (glow) emitterCache.remove(c.key());
+        if (glow || BlockShapes4.fullOpaque(old) != BlockShapes4.fullOpaque(state)) lightChanged(p);
         if (state.is(net.minecraft.world.level.block.Blocks.NETHER_PORTAL)) netherPortals.add(p.asLong());
         else if (old.is(net.minecraft.world.level.block.Blocks.NETHER_PORTAL)) netherPortals.remove(p.asLong());
         boolean keepEntity = old.getBlock() instanceof net.minecraft.world.level.block.CommandBlock
                 && state.getBlock() instanceof net.minecraft.world.level.block.CommandBlock;
         BlockEntities4.BE4 cur = blockEntities.get(p.asLong());
         boolean sameType = cur instanceof BlockEntities4.Vanilla4 v && state.hasBlockEntity()
-                && v.be.getType().isValid(state);
+                && v.be.getType().isValid(state) && AlongW.is(old) == AlongW.is(state);
         if (sameType) {
             ((BlockEntities4.Vanilla4) cur).be.setBlockState(state); // e.g. a furnace lighting up keeps its contents
         } else if (old.getBlock() != state.getBlock() && !keepEntity || cur instanceof BlockEntities4.Vanilla4) {
@@ -623,7 +626,10 @@ public final class ServerWorld4 {
                 for (int i = 0; i < ct.inventory.getContainerSize(); i++) dropItem(p.center(), ct.inventory.getItem(i));
             } else if (be instanceof BlockEntities4.Vanilla4 v) {
                 // vanilla drops container contents etc. here; it runs in the block's slice so drops get its W
-                if ((flags & Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS) == 0) Access4.inSlice(this, p.w() + 0.5, () -> v.be.preRemoveSideEffects(new net.minecraft.core.BlockPos(p.x(), p.y(), p.z()), old));
+                if ((flags & Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS) == 0) Access4.run(AlongW.slice(this, p, old), () -> {
+                    v.be.preRemoveSideEffects(AlongW.pos(p, old), old);
+                    return null;
+                });
                 v.be.setRemoved();
                 tickersDirty = true;
             }
@@ -635,30 +641,44 @@ public final class ServerWorld4 {
 
     // ------------------------------------------------------------------ light (server side, for spawning)
 
-    /** Column key -> {x, y, z, w, emission} for every light-emitting block; dropped when the column changes. */
-    private final Map<Long, int[]> emitterCache = new HashMap<>();
+    /** Light sources by column; dropped when the column changes. */
+    private final Map<Long, int[][]> emitterCache = new HashMap<>();
 
-    private int[] emitters(Column4 c) {
-        int[] e = emitterCache.get(c.key());
-        if (e != null) return e;
-        if (!c.hasEmitters()) {
-            e = new int[0];
-        } else {
-            List<Integer> out = new ArrayList<>();
-            for (int sy = 0; sy < Column4.SECTIONS; sy++) {
-                Section4 s = c.section(sy);
-                if (s == null || s.emitterCount() == 0) continue;
-                for (int i = 0; i < Section4.VOLUME; i++) {
-                    @SuppressWarnings("deprecation") int em = s.get(i).getLightEmission();
-                    if (em <= 0) continue;
-                    out.add((c.cx << 4) + (i & 15)); out.add(sy * 16 + ((i >> 8) & 15));
-                    out.add((c.cz << 4) + ((i >> 4) & 15)); out.add((c.cw << 4) + ((i >> 12) & 15)); out.add(em);
-                }
-            }
-            e = out.stream().mapToInt(Integer::intValue).toArray();
+    /** Block light of the sections last asked for. */
+    private final Map<Long, byte[]> lightCache = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Long, byte[]> e) {
+            return size() > 1024;
         }
-        emitterCache.put(c.key(), e);
-        return e;
+    };
+
+    private final Light4.Source lightSource = new Light4.Source() {
+        @Override
+        public Column4 column(int cx, int cz, int cw) {
+            return level4.getColumn(cx, cz, cw);
+        }
+
+        @Override
+        public short[] solid(Column4 c, int sy) {
+            Section4 s = c.section(sy);
+            return s == null || s.isEmpty() ? null : s.classify(b -> BlockShapes4.fullOpaque(b) ? 1 : 0, 1)[0];
+        }
+
+        @Override
+        public int[][] emitters(Column4 c) {
+            return emitterCache.computeIfAbsent(c.key(), k -> Light4.emitters(c));
+        }
+    };
+
+    private static long lightKey(int cx, int sy, int cz, int cw) {
+        return new BlockPos4(cx, sy, cz, cw).asLong();
+    }
+
+    /** Something opaque or bright came or went. */
+    private void lightChanged(BlockPos4 p) {
+        if (lightCache.isEmpty()) return;
+        int cx = p.x() >> 4, sy = p.y() >> 4, cz = p.z() >> 4, cw = p.w() >> 4;
+        for (int i = 0; i < 81; i++) lightCache.remove(lightKey(cx + i % 3 - 1, sy + i / 3 % 3 - 1, cz + i / 9 % 3 - 1, cw + i / 27 - 1));
     }
 
     /**
@@ -683,20 +703,14 @@ public final class ServerWorld4 {
         return best;
     }
 
-    /** 4D block light (emitters fade by 4D Manhattan distance, as on the client). */
+    /** 4D block light, the same as on the client. */
     public int blockLight(int x, int y, int z, int w) {
-        int best = 0;
-        int cx = x >> 4, cz = z >> 4, cw = w >> 4;
-        for (int dw = -1; dw <= 1; dw++) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-            Column4 c = level4.getColumn(cx + dx, cz + dz, cw + dw);
-            if (c == null) continue;
-            int[] e = emitters(c);
-            for (int i = 0; i < e.length; i += 5) {
-                int l = e[i + 4] - (Math.abs(e[i] - x) + Math.abs(e[i + 1] - y) + Math.abs(e[i + 2] - z) + Math.abs(e[i + 3] - w));
-                if (l > best) best = l;
-            }
-        }
-        return best;
+        if (y < 0 || y >= Column4.HEIGHT) return 0;
+        int cx = x >> 4, sy = y >> 4, cz = z >> 4, cw = w >> 4;
+        long k = lightKey(cx, sy, cz, cw);
+        byte[] l = lightCache.get(k);
+        if (l == null) lightCache.put(k, l = Light4.flood(lightSource, cx, sy, cz, cw));
+        return Light4.at(l, x & 15, y & 15, z & 15, w & 15);
     }
 
     // ------------------------------------------------------------------ portals and blocks players stand in
@@ -775,16 +789,16 @@ public final class ServerWorld4 {
 
     // ------------------------------------------------------------------ open menus
 
-    private final Map<UUID, Double> menuSlice = new HashMap<>();
+    private final Map<UUID, Access4.Mapper> menuSlice = new HashMap<>();
 
     /** A menu opened from a 4D block: while it is open the player's vanilla context stays in that block's slice. */
-    public void setMenuSlice(ServerPlayer p, double w) {
-        menuSlice.put(p.getUUID(), w);
+    public void setMenuSlice(ServerPlayer p, BlockPos4 block) {
+        menuSlice.put(p.getUUID(), AlongW.slice(this, block, getBlock(block)));
     }
 
-    /** The W the player's open menu belongs to, or null (and forgotten once the menu is closed). */
-    public Double menuSlice(ServerPlayer p) {
-        Double w = menuSlice.get(p.getUUID());
+    /** The slice the player's open menu belongs to, or null (and forgotten once the menu is closed). */
+    public Access4.Mapper menuSlice(ServerPlayer p) {
+        Access4.Mapper w = menuSlice.get(p.getUUID());
         if (w != null && p.containerMenu == p.inventoryMenu) {
             menuSlice.remove(p.getUUID());
             return null;
@@ -825,6 +839,9 @@ public final class ServerWorld4 {
         if (c == null) return;
         if (!c.active) activate(c);
         be.setLevel(level);
+        BlockState s = getBlock(p);
+        if (be.getType().isValid(s)) be.setBlockState(s);
+        if (be instanceof net.minecraft.world.level.block.piston.PistonMovingBlockEntity m) Pistons4.started(this, p, m);
         attach(new BlockEntities4.Vanilla4(p, be), c);
     }
 
@@ -867,7 +884,7 @@ public final class ServerWorld4 {
                 BlockEntities4.BE4 be;
                 if ("vanilla".equals(type)) {
                     var v = net.minecraft.world.level.block.entity.BlockEntity.loadStatic(
-                            new net.minecraft.core.BlockPos(p.x(), p.y(), p.z()), state, data, server.registryAccess());
+                            AlongW.pos(p, state), state, data, server.registryAccess());
                     if (v == null) continue;
                     v.setLevel(level);
                     be = new BlockEntities4.Vanilla4(p, v);
@@ -1037,7 +1054,7 @@ public final class ServerWorld4 {
             BlockState s = v.be.getBlockState();
             net.minecraft.world.level.block.entity.BlockEntityTicker t = s.getTicker(level, (net.minecraft.world.level.block.entity.BlockEntityType) v.be.getType());
             if (t == null) continue;
-            Access4.Mapper prev = Access4.push(Access4.server(this, v.pos.w() + 0.5));
+            Access4.Mapper prev = Access4.push(AlongW.slice(this, v.pos, s));
             try {
                 t.tick(level, v.be.getBlockPos(), s, v.be);
             } catch (Throwable ex) {
@@ -1066,6 +1083,27 @@ public final class ServerWorld4 {
             var p = m.at(t.pos().getX(), t.pos().getY(), t.pos().getZ());
             if (t.type() instanceof net.minecraft.world.level.material.Fluid f) fluidTicks.add(p.asLong(), f, tick + Math.max(1, delay), t.priority().getValue());
             else if (t.type() instanceof Block b) blockTicks.add(p.asLong(), b, tick + Math.max(1, delay), t.priority().getValue());
+        }
+
+        /** A chunk that comes or goes while a slice is running still belongs to the level's own scheduler. */
+        @Override
+        public void addContainer(net.minecraft.world.level.ChunkPos pos, net.minecraft.world.ticks.LevelChunkTicks<T> c) {
+            own().addContainer(pos, c);
+        }
+
+        @Override
+        public void removeContainer(net.minecraft.world.level.ChunkPos pos) {
+            own().removeContainer(pos);
+        }
+
+        @SuppressWarnings("unchecked")
+        private net.minecraft.world.ticks.LevelTicks<T> own() {
+            Access4.Mapper prev = Access4.push(null);
+            try {
+                return (net.minecraft.world.ticks.LevelTicks<T>) (fluid ? level.getFluidTicks() : level.getBlockTicks());
+            } finally {
+                Access4.pop(prev);
+            }
         }
 
         @Override
@@ -1278,13 +1316,15 @@ public final class ServerWorld4 {
             BlockEvent4 e = blockEvents.removeFirst();
             BlockPos4 p = e.pos;
             if (!level4.isLoaded(p.x(), p.z(), p.w())) continue;
-            var bp = new net.minecraft.core.BlockPos(p.x(), p.y(), p.z());
-            Access4.inSlice(this, p.w() + 0.5, () -> {
-                BlockState s = getBlock(p);
-                if (s.is(e.block) && s.triggerEvent(level, bp, e.a, e.b)) {
-                    server.getPlayerList().broadcast(null, p.x(), p.y(), p.z(), 64, level.dimension(),
+            BlockState s = getBlock(p);
+            if (!s.is(e.block)) continue;
+            var bp = AlongW.pos(p, s);
+            Access4.run(AlongW.slice(this, p, s), () -> {
+                if (s.triggerEvent(level, bp, e.a, e.b)) {
+                    server.getPlayerList().broadcast(null, bp.getX(), bp.getY(), bp.getZ(), 64, level.dimension(),
                             new net.minecraft.network.protocol.game.ClientboundBlockEventPacket(bp, e.block, e.a, e.b));
                 }
+                return null;
             });
         }
     }
@@ -1303,6 +1343,23 @@ public final class ServerWorld4 {
         else if (e instanceof net.minecraft.world.entity.projectile.Projectile) {
             e.setData(Tetraform.PROJECTILE_VW.get(), (e.hasData(Tetraform.PROJECTILE_VW.get()) ? e.getData(Tetraform.PROJECTILE_VW.get()) : 0.0) + v);
         } else wPush.merge(e, new Push(v, e.onGround()), (a, b) -> new Push(a.v + b.v, b.ground));
+    }
+
+    /** Sets a body's speed along W (a slime block on a piston). */
+    void throwW(net.minecraft.world.entity.Entity e, double v) {
+        wPush.remove(e);
+        pushW(e, v);
+    }
+
+    /** Moves a body along W at once, as far as there is room. */
+    void slideW(net.minecraft.world.entity.Entity e, double by) {
+        double w = W4.get(e);
+        for (int i = 4; i > 0; i--) {
+            double to = w + by * i / 4;
+            if (!level4.collisions(box4(e, to).inflate(-0.01)).isEmpty()) continue;
+            W4.set(e, to);
+            return;
+        }
     }
 
     /** Slides pushed bodies along W with the friction their x and z motion has, until they stop or meet a block. */
@@ -1403,7 +1460,7 @@ public final class ServerWorld4 {
     private void saveColumn(Column4 c, boolean sync) {
         if (!c.active || !c.isDirty() && !hasVanillaEntities(c)) return; // untouched terrain is generated again instead
         c.setDirty(false);
-        byte[] data = c.toBytes();
+        byte[] data = c.toBytes(true);
         Path f = columnFile(c.key());
         net.minecraft.nbt.CompoundTag bes = saveBlockEntities(c);
         Path bf = entityFile(c.key());

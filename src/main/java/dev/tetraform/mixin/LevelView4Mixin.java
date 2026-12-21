@@ -1,7 +1,11 @@
 package dev.tetraform.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import dev.tetraform.Tetraform;
 import dev.tetraform.world.Access4;
+import dev.tetraform.world.AlongW;
+import dev.tetraform.world.Pistons4;
 import dev.tetraform.world.ViewHooks4;
 import dev.tetraform.world.View4;
 import net.minecraft.core.BlockPos;
@@ -105,6 +109,22 @@ public abstract class LevelView4Mixin implements LevelAccessor {
         return ViewHooks4.unobstructed((Level) (Object) this, m, source, shape);
     }
 
+    /** In a sideways slice an area's z is W: look there, in the one layer of z the slice is. */
+    @WrapMethod(method = "getEntities(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/AABB;Ljava/util/function/Predicate;)Ljava/util/List;")
+    private List<Entity> tetraform$inSideways(Entity except, AABB box, Predicate<? super Entity> selector, Operation<List<Entity>> original) {
+        Access4.Mapper m = Access4.serverContext((Level) (Object) this);
+        if (m == null || !tetraform$sideways(m)) return original.call(except, box, selector);
+        return original.call(except, Pistons4.layer(box, m), (Predicate<Entity>) e -> Pistons4.sideBox(e).intersects(box) && ((Predicate<Entity>) selector).test(e));
+    }
+
+    @WrapMethod(method = "getEntities(Lnet/minecraft/world/level/entity/EntityTypeTest;Lnet/minecraft/world/phys/AABB;Ljava/util/function/Predicate;Ljava/util/List;I)V")
+    private <T extends Entity> void tetraform$inSidewaysTyped(net.minecraft.world.level.entity.EntityTypeTest<Entity, T> type, AABB box, Predicate<? super T> selector,
+                                                              List<? super T> out, int max, Operation<Void> original) {
+        Access4.Mapper m = Access4.serverContext((Level) (Object) this);
+        if (m == null || !tetraform$sideways(m)) original.call(type, box, selector, out, max);
+        else original.call(type, Pistons4.layer(box, m), (Predicate<T>) e -> Pistons4.sideBox(e).intersects(box) && ((Predicate<T>) selector).test(e), out, max);
+    }
+
     @ModifyVariable(method = "getEntities(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/AABB;Ljava/util/function/Predicate;)Ljava/util/List;",
             at = @At("HEAD"), argsOnly = true)
     private Predicate<? super Entity> tetraform$sameSlice(Predicate<? super Entity> selector) {
@@ -127,25 +147,38 @@ public abstract class LevelView4Mixin implements LevelAccessor {
         return m.at(pos.getX(), pos.getY(), pos.getZ());
     }
 
+    private static boolean tetraform$sideways(Access4.Mapper m) {
+        return !Double.isNaN(m.sideways());
+    }
+
+    @Override
+    public int getSignal(BlockPos pos, Direction d) {
+        Access4.Mapper m = Access4.serverContext((Level) (Object) this);
+        return m == null ? LevelAccessor.super.getSignal(pos, d) : m.world().behaviors().signal(tetraform$cell(m, pos), AlongW.dir4(d, tetraform$sideways(m)));
+    }
+
+    @Override
+    public int getDirectSignal(BlockPos pos, Direction d) {
+        Access4.Mapper m = Access4.serverContext((Level) (Object) this);
+        return m == null ? LevelAccessor.super.getDirectSignal(pos, d) : m.world().behaviors().direct(tetraform$cell(m, pos), AlongW.dir4(d, tetraform$sideways(m)));
+    }
+
     @Override
     public int getDirectSignalTo(BlockPos pos) {
-        int v = LevelAccessor.super.getDirectSignalTo(pos);
-        Access4.Mapper m = v >= 15 ? null : Access4.serverContext((Level) (Object) this);
-        return m == null ? v : Math.max(v, m.world().behaviors().directAlongW(tetraform$cell(m, pos)));
+        Access4.Mapper m = Access4.serverContext((Level) (Object) this);
+        return m == null ? LevelAccessor.super.getDirectSignalTo(pos) : m.world().behaviors().directTo(tetraform$cell(m, pos));
     }
 
     @Override
     public boolean hasNeighborSignal(BlockPos pos) {
-        if (LevelAccessor.super.hasNeighborSignal(pos)) return true;
         Access4.Mapper m = Access4.serverContext((Level) (Object) this);
-        return m != null && m.world().behaviors().signalAlongW(tetraform$cell(m, pos)) > 0;
+        return m == null ? LevelAccessor.super.hasNeighborSignal(pos) : m.world().behaviors().bestAround(tetraform$cell(m, pos)) > 0;
     }
 
     @Override
     public int getBestNeighborSignal(BlockPos pos) {
-        int v = LevelAccessor.super.getBestNeighborSignal(pos);
-        Access4.Mapper m = v >= 15 ? null : Access4.serverContext((Level) (Object) this);
-        return m == null ? v : Math.max(v, m.world().behaviors().signalAlongW(tetraform$cell(m, pos)));
+        Access4.Mapper m = Access4.serverContext((Level) (Object) this);
+        return m == null ? LevelAccessor.super.getBestNeighborSignal(pos) : m.world().behaviors().bestAround(tetraform$cell(m, pos));
     }
 
     @Inject(method = "neighborShapeChanged", at = @At("HEAD"), cancellable = true)

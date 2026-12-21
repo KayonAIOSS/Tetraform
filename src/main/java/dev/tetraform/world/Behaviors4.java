@@ -71,6 +71,18 @@ public final class Behaviors4 {
         return new BlockPos(p.x(), p.y(), p.z());
     }
 
+    /** Runs a block's own code in its own slice: the W layer it is in, or the sideways one if it points along W. */
+    private <T> T own(BlockPos4 p, BlockState s, java.util.function.Function<BlockPos, T> f) {
+        return Access4.run(AlongW.slice(world, p, s), () -> f.apply(AlongW.pos(p, s)));
+    }
+
+    private void act(BlockPos4 p, BlockState s, java.util.function.Consumer<BlockPos> f) {
+        own(p, s, q -> {
+            f.accept(q);
+            return null;
+        });
+    }
+
     // ------------------------------------------------------------------ dispatch
 
     /** The orders vanilla goes through neighbours in, with W last ({@code Direction4.VALUES} is its order for signals). */
@@ -111,7 +123,7 @@ public final class Behaviors4 {
         boolean dust = now.getBlock() instanceof RedstoneWireBlock, wasDust = old.getBlock() instanceof RedstoneWireBlock;
         if ((signals || piston) && (other || now.getBlock() instanceof net.minecraft.world.level.block.BaseRailBlock)) {
             if (wasDust) dustGone(p);
-            else if (!old.isAir()) Access4.inSlice(world, p.w() + 0.5, () -> old.affectNeighborsAfterRemoval(level(), pos3(p), piston));
+            else if (!old.isAir()) act(p, old, q -> old.affectNeighborsAfterRemoval(level(), q, piston));
         }
         if (get(p).getBlock() != now.getBlock()) return;
         if ((flags & Block.UPDATE_SKIP_ON_PLACE) == 0) {
@@ -124,7 +136,7 @@ public final class Behaviors4 {
                 commandBlockNeighbor(p, now);
             } else if (!now.isAir()) {
                 // vanilla's onPlace: fire lights nether portals, sand starts to fall, repeaters pass their signal on...
-                Access4.inSlice(world, p.w() + 0.5, () -> now.onPlace(level(), pos3(p), old, piston));
+                act(p, now, q -> now.onPlace(level(), q, old, piston));
                 if (now.getBlock() instanceof BaseFireBlock && get(p) == now) lightSidewaysPortal(p);
             }
         }
@@ -156,6 +168,11 @@ public final class Behaviors4 {
         enqueue(new Update(p, p, block, false, 0));
     }
 
+    /** Vanilla's updateNeighbourShapes: the eight blocks around p look at its shape again. */
+    void shapesAround(BlockPos4 p, int flags) {
+        for (Direction4 d : SHAPE_ORDER) shapeAt(p.relative(d), p, flags);
+    }
+
     /** One block's shape is checked against one neighbour. */
     public void shapeAt(BlockPos4 p, BlockPos4 from, int flags) {
         enqueue(new Update(p, from, get(from).getBlock(), true, flags));
@@ -180,7 +197,7 @@ public final class Behaviors4 {
             commandBlockNeighbor(p, s);
         } else if (u.shape) {
             BlockState shaped = reshape(p, from, s);
-            if (shaped != s) Access4.inSlice(world, p.w() + 0.5, () -> Block.updateOrDestroy(s, shaped, level(), pos3(p), u.flags));
+            if (shaped != s) act(p, s, q -> Block.updateOrDestroy(s, shaped, level(), q, u.flags));
         } else if (b instanceof RedstoneWireBlock) {
             if (Access4.inSlice(world, p.w() + 0.5, () -> s.canSurvive(level(), pos3(p)))) updateWireNetwork(p);
             else Access4.inSlice(world, p.w() + 0.5, () -> {
@@ -188,7 +205,7 @@ public final class Behaviors4 {
                 level().removeBlock(pos3(p), false);
             });
         } else {
-            Access4.inSlice(world, p.w() + 0.5, () -> s.handleNeighborChanged(level(), pos3(p), u.block, null, false));
+            act(p, s, q -> s.handleNeighborChanged(level(), q, u.block, null, false));
         }
     }
 
@@ -204,11 +221,12 @@ public final class Behaviors4 {
      * for want of a z neighbour stays if the same block is content with its W neighbour, and the other way round.
      */
     private BlockState reshape(BlockPos4 p, BlockPos4 from, BlockState s) {
-        int dw = from.w() - p.w();
-        if (dw == 0) {
-            Direction dir = Direction.getNearest(from.x() - p.x(), from.y() - p.y(), from.z() - p.z(), null);
+        boolean turned = AlongW.is(s);
+        int across = turned ? from.z() - p.z() : from.w() - p.w();
+        if (across == 0) {
+            Direction dir = Direction.getNearest(from.x() - p.x(), from.y() - p.y(), turned ? from.w() - p.w() : from.z() - p.z(), null);
             if (dir == null) return s;
-            BlockState r = Access4.inSlice(world, p.w() + 0.5, () -> s.updateShape(level(), level(), pos3(p), dir, pos3(from), get(from), world.random()));
+            BlockState r = own(p, s, q -> s.updateShape(level(), level(), q, dir, AlongW.pos(from, s), get(from), world.random()));
             return r.isAir() && content(p, s) ? s : r;
         }
         if (!s.getFluidState().isEmpty()) scheduleFluid(p, s.getFluidState());
@@ -219,6 +237,7 @@ public final class Behaviors4 {
     /** Can this block be attached to, or joined with, what is north or south of it? */
     static boolean sided(BlockState s) {
         if (s.getBlock() instanceof BedBlock) return true;
+        if (AlongW.is(s)) return false; // it knows which way it lies
         if (!s.hasProperty(BlockStateProperties.HORIZONTAL_FACING) || s.getValue(BlockStateProperties.HORIZONTAL_FACING).getAxis() != Direction.Axis.Z) return false;
         return !s.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).equals(Shapes.block());
     }
@@ -254,7 +273,7 @@ public final class Behaviors4 {
     public void scheduledTick(BlockPos4 p) {
         BlockState s = get(p);
         if (s.getBlock() instanceof CommandBlock) tickCommandBlock(p, s);
-        else if (!s.isAir()) Access4.inSlice(world, p.w() + 0.5, () -> s.tick(level(), pos3(p), world.random()));
+        else if (!s.isAir()) act(p, s, q -> s.tick(level(), q, world.random()));
     }
 
     // ------------------------------------------------------------------ nether portals
@@ -513,54 +532,73 @@ public final class Behaviors4 {
     // ------------------------------------------------------------------ redstone
 
     /**
-     * The signal a block gives to its neighbour along W, which vanilla has no direction for. What a block gives to at
-     * least three of its four sides it gives along W too (levers, torches, redstone blocks, pressure plates); what it
-     * only gives forwards (repeaters, comparators, observers) it doesn't.
+     * The signal the block at {@code n} gives to whoever asks from the other end of {@code d} (vanilla's convention: d
+     * leads from the asker to n). Its own code answers for the directions of the slice it lies in; along the fourth it
+     * gives what it gives to at least three of its four sides (levers, torches, redstone blocks, pressure plates), while
+     * what only points one way (repeaters, comparators, observers) gives nothing there.
      */
-    private int sideSignal(BlockPos4 p, BlockState s, Direction4 toward, boolean direct) {
+    private int gives(BlockPos4 n, Direction4 d, boolean direct) {
+        BlockState s = get(n);
         if (s.isAir()) return 0;
-        if (s.getBlock() instanceof RedstoneWireBlock) {
+        if (s.getBlock() instanceof RedstoneWireBlock && d.axis != 1) {
             int power = s.getValue(RedstoneWireBlock.POWER);
-            if (power == 0 || !s.isSignalSource()) return 0;
-            // dust points along W when it comes from there, or when it points nowhere in particular
-            boolean cross = RedstoneWireBlock.PROPERTY_BY_DIRECTION.values().stream().allMatch(q -> s.getValue(q).isConnected());
-            BlockState behind = get(p.relative(toward.opposite()));
-            return cross || behind.getBlock() instanceof RedstoneWireBlock || behind.isSignalSource() ? power : 0;
+            return power > 0 && s.isSignalSource() && Wires4.sides(world::getBlock, n, s)[d.opposite().ordinal()].isConnected() ? power : 0;
         }
+        Direction in = AlongW.dir(d, AlongW.is(s));
+        if (in != null) return own(n, s, q -> direct ? s.getDirectSignal(level(), q, in) : s.getSignal(level(), q, in));
         if (!s.isSignalSource()) return 0;
         if (s.getBlock() instanceof RedstoneTorchBlock) return !direct && s.getValue(BlockStateProperties.LIT) ? 15 : 0;
-        int[] v = new int[4];
-        int i = 0;
-        for (Direction d : Direction.Plane.HORIZONTAL) v[i++] = direct ? s.getDirectSignal(level(), pos3(p), d) : s.getSignal(level(), pos3(p), d);
-        java.util.Arrays.sort(v);
-        return v[1];
+        return own(n, s, q -> {
+            int[] v = new int[4];
+            int i = 0;
+            for (Direction e : Direction.Plane.HORIZONTAL) v[i++] = direct ? s.getDirectSignal(level(), q, e) : s.getSignal(level(), q, e);
+            java.util.Arrays.sort(v);
+            return v[1];
+        });
     }
 
-    /** Strong power reaching the block at p from its two W neighbours. */
-    public int directAlongW(BlockPos4 p) {
+    /** Vanilla's getDirectSignal, along any of the eight directions. */
+    public int direct(BlockPos4 n, Direction4 d) {
+        return gives(n, d, true);
+    }
+
+    /** Vanilla's getDirectSignalTo: strong power into p from all eight sides. */
+    public int directTo(BlockPos4 p) {
         int best = 0;
-        for (Direction4 d : new Direction4[]{Direction4.KATA, Direction4.ANA}) {
-            BlockPos4 n = p.relative(d);
-            BlockState s = get(n);
-            if (s.isAir()) continue;
-            best = Math.max(best, Access4.inSlice(world, n.w() + 0.5, () -> sideSignal(n, s, d.opposite(), true)));
-        }
+        for (Direction4 d : Direction4.VALUES) if ((best = Math.max(best, gives(p.relative(d), d, true))) >= 15) break;
         return best;
     }
 
-    /** Power reaching the block at p from its two W neighbours, through solid blocks as well. */
-    public int signalAlongW(BlockPos4 p) {
+    /** Vanilla's getSignal: what comes out of n, through it as well if it is solid. */
+    public int signal(BlockPos4 n, Direction4 d) {
+        BlockState s = get(n);
+        if (s.isAir()) return 0;
+        int v = gives(n, d, false);
+        if (v >= 15) return v;
+        Direction in = AlongW.dir(d, AlongW.is(s));
+        boolean through = own(n, s, q -> s.shouldCheckWeakPower(level(), q, in == null ? Direction.NORTH : in));
+        return through ? Math.max(v, directTo(n)) : v;
+    }
+
+    /** Vanilla's getBestNeighborSignal, from all eight sides. */
+    public int bestAround(BlockPos4 p) {
         int best = 0;
-        for (Direction4 d : new Direction4[]{Direction4.KATA, Direction4.ANA}) {
-            BlockPos4 n = p.relative(d);
-            BlockState s = get(n);
-            if (s.isAir()) continue;
-            best = Math.max(best, Access4.inSlice(world, n.w() + 0.5, () -> {
-                int v = sideSignal(n, s, d.opposite(), false);
-                return s.isRedstoneConductor(level(), pos3(n)) ? Math.max(v, level().getDirectSignalTo(pos3(n))) : v;
-            }));
-        }
+        for (Direction4 d : Direction4.VALUES) if ((best = Math.max(best, signal(p.relative(d), d))) >= 15) break;
         return best;
+    }
+
+    private static final Direction4[] ACROSS_W = {Direction4.KATA, Direction4.ANA}, ACROSS_Z = {Direction4.NORTH, Direction4.SOUTH};
+
+    /** Is there power on the two sides of p that lead out of a W layer, or out of a sideways slice? */
+    public boolean poweredAcross(BlockPos4 p, boolean sideways) {
+        for (Direction4 d : sideways ? ACROSS_Z : ACROSS_W) if (signal(p.relative(d), d) > 0) return true;
+        return false;
+    }
+
+    /** The two neighbours across the slice m look at the block at pos again (vanilla's own code told the other six). */
+    public void shapesAcross(Access4.Mapper m, BlockPos pos, int flags) {
+        BlockPos4 p = m.at(pos.getX(), pos.getY(), pos.getZ());
+        for (Direction4 d : Double.isNaN(m.sideways()) ? ACROSS_W : ACROSS_Z) shapeAt(p.relative(d), p, flags);
     }
 
     private boolean wire(BlockPos4 p) {

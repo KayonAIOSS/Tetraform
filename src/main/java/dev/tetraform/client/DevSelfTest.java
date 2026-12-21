@@ -100,6 +100,78 @@ public final class DevSelfTest {
         step(40, () -> mc().stop());
     }
 
+    /** How the server is doing and what lives there. */
+    private static String about(net.minecraft.server.level.ServerLevel l) {
+        java.util.Map<String, Integer> n = new java.util.TreeMap<>();
+        for (var e : l.getAllEntities()) n.merge(e.getType().toShortString(), 1, Integer::sum);
+        return "difficulty " + l.getDifficulty() + ", tick " + l.getGameTime() + " taking " + l.getServer().getAverageTickTimeNanos() / 1_000_000 + " ms, entities " + n;
+    }
+
+    /** A small room for looking at light and at blocks pointing along W: a torch behind a wall, stairs, slabs, a lamp. */
+    private static void buildLook() {
+        int[] o = {30000 + (int) (System.currentTimeMillis() / 1000 % 5000) * 8, 150, 40, 0};
+        java.util.function.BiConsumer<String, String> put = (at, b) -> {
+            String[] c = at.split(" ");
+            StringBuilder sb = new StringBuilder("setblock");
+            for (int i = 0; i < 4; i++) sb.append(' ').append(o[i] + Integer.parseInt(c[i]));
+            cmd(sb + " " + b);
+        };
+        java.util.function.BiConsumer<String, String> fill = (at, b) -> {
+            String[] c = at.split(" ");
+            StringBuilder sb = new StringBuilder("fill");
+            for (int i = 0; i < 8; i++) sb.append(' ').append(o[i & 3] + Integer.parseInt(c[i]));
+            cmd(sb + " " + b);
+        };
+        step(0, () -> {
+            cmd("gamemode creative");
+            cmd("time set 6000");
+            cmd("weather clear");
+            cmd("gamerule send_command_feedback false");
+            cmd("clear @s");
+            cmd("tp @s " + o[0] + ".5 " + o[1] + " " + o[2] + ".5 0.5 0 15 0");
+            mc().player.getAbilities().flying = true;
+        });
+        step(120, () -> {
+            // a closed dark room, 13 x 6 x 13 x 13, with a dividing wall and a torch behind it
+            fill.accept("-7 -1 -7 -7 7 6 7 7", "smooth_stone");
+            fill.accept("-6 0 -6 -6 6 5 6 6", "air");
+            fill.accept("0 0 1 -6 0 5 6 6", "bricks");
+            put.accept("-3 0 4 0", "torch");
+            put.accept("3 0 5 0", "oak_stairs[facing=south]");
+            put.accept("4 0 5 0", "stone_slab");
+            put.accept("5 0 5 0", "oak_planks");
+            put.accept("5 1 5 0", "oak_planks");
+            put.accept("-5 0 5 0", "oak_leaves");
+        });
+        step(60, () -> cmd("tp @s " + o[0] + ".5 " + (o[1] + 1) + " " + (o[2] - 4) + ".5 0.5 0 12 0"));
+        step(60, () -> log("MARK look-room-0"));
+        step(5, () -> ClientState4.setZW(Math.toRadians(45)));
+        step(30, () -> log("MARK look-room-45"));
+        step(5, () -> ClientState4.setZW(Math.toRadians(90)));
+        step(30, () -> log("MARK look-room-90"));
+        step(5, () -> {
+            ClientState4.setZW(0);
+            cmd("gamerule advance_time false");
+            fill.accept("-7 6 -7 -7 7 6 7 7", "air");
+            fill.accept("-6 0 -6 -6 6 5 6 6", "air");
+            String[] row = {"piston[facing=%s,along_w=1]", "sticky_piston[facing=%s]", "observer[facing=%s,along_w=1]", "repeater[facing=%s,along_w=1]", "comparator[facing=%s]", "dispenser[facing=%s,along_w=1]", "hopper[facing=%s,along_w=1]"};
+            for (int i = 0; i < row.length; i++) put.accept((i * 2 - 6) + " 0 1 0", row[i].formatted("north"));
+            put.accept("-6 1 1 0", "redstone_block");
+            for (int k = -3; k <= 3; k++) {
+                put.accept("-2 0 -1 " + k, "redstone_wire");
+                put.accept("3 0 " + (k + 1) + " -1", "redstone_wire");
+            }
+            put.accept("-2 0 -1 4", "redstone_block");
+        });
+        double[][] from = {{0, -3.5, 0.5}, {90, 1.5, -3.5}, {270, 1.5, 4.5}, {35, -1.5, -1.5}};
+        for (double[] f : from) {
+            step(5, () -> cmd("tp @s " + (o[0] + 0.5) + " " + (o[1] + 2) + " " + (o[2] + f[1]) + " " + f[2] + " 0 32 " + f[0]));
+            step(30, () -> log("MARK look-parts-" + (int) f[0]));
+        }
+        step(5, () -> cmd("gamerule send_command_feedback true"));
+        step(20, () -> mc().stop());
+    }
+
     private static net.minecraft.server.level.ServerPlayer serverPlayer() {
         var s = mc().getSingleplayerServer();
         return s == null ? null : s.getPlayerList().getPlayer(mc().player.getUUID());
@@ -270,7 +342,7 @@ public final class DevSelfTest {
                 if (e instanceof net.minecraft.world.entity.decoration.ItemFrame f && f.getItem().is(net.minecraft.world.item.Items.ELYTRA)) frames++;
                 if (e instanceof net.minecraft.world.entity.monster.Shulker) shulkers++;
             }
-            log("end city entities: elytra frames " + frames + " shulkers " + shulkers);
+            log("end city entities: elytra frames " + frames + " shulkers " + shulkers + "; " + about(l));
         }));
         step(20, () -> log("MARK done"));
         step(40, () -> mc().stop());
@@ -389,9 +461,13 @@ public final class DevSelfTest {
             cmd("effect give @s slow_falling 600 0 true");
             cmd("effect give @s resistance 600 4 true");
         });
+        // the teleport may arrive a tick before the floor does: see whether that is how one falls through
+        for (int i = 0; i < 12; i++) step(1, () -> log("landing: y " + mc().player.getY() + " floor "
+                + !ClientState4.LEVEL.getBlock(new dev.tetraform.math.BlockPos4(x, py - 1, z, w)).isAir() + " ground " + mc().player.onGround()));
+        step(5, () -> cmd("tp @s " + (x + 0.5) + " " + py + " " + (z + 0.5) + " " + (w + 0.5) + " -90 60 0"));
         step(20, () -> {
             boolean floor = !ClientState4.LEVEL.getBlock(new dev.tetraform.math.BlockPos4(x, py - 1, z, w)).isAir();
-            log("floor under the player: " + floor);
+            log("floor under the player: " + floor + ", y " + mc().player.getY());
             if (floor) cmd("gamemode survival");
         });
         step(20, () -> {
@@ -791,13 +867,14 @@ public final class DevSelfTest {
             cmd("time set 6000");
         });
         step(20, () -> {
-            int far = Integer.getInteger("tetraform.selftest.x", 20000 + (int) (System.currentTimeMillis() / 1000 % 5000) * 20);
+            int far = Integer.getInteger("tetraform.selftest.x", new java.io.File("same.flag").exists() ? 77700 : 20000 + (int) (System.currentTimeMillis() / 1000 % 5000) * 20);
             cmd("tp @s " + far + " 110 100 0.5 0 20 0");
             mc().player.getAbilities().flying = true;
         });
         step(300, () -> {
-            log("settled at " + ClientState4.pos + " missing columns " + TurnStats.missingColumns());
+            log("settled at " + ClientState4.pos + " missing columns " + TurnStats.missingColumns() + "; " + TurnStats.panels());
             log("MARK turn-0");
+            log("limit " + dev.tetraform.client.render.PanelWarmer.limit() / (1 << 20) + " MB");
         });
         turn("first quarter turn", 90);
         turn("back to 0", 0);
@@ -845,11 +922,32 @@ public final class DevSelfTest {
             return;
         }
         if ("parity".equals(System.getProperty("tetraform.selftest.mode")) || "redstone".equals(System.getProperty("tetraform.selftest.mode"))) {
+            if ("redstone".equals(System.getProperty("tetraform.selftest.mode"))) step(1, DevLightTest::run);
             DevParityTest.addSteps();
+            return;
+        }
+        if ("light".equals(System.getProperty("tetraform.selftest.mode"))) {
+            step(1, DevLightTest::run);
+            step(20, () -> mc().stop());
+            return;
+        }
+        if (System.getProperty("tetraform.selftest.mode", "").startsWith("legacy")) {
+            step(1, () -> {
+                try {
+                    DevLegacyTest.run(System.getProperty("tetraform.selftest.mode").endsWith("write"));
+                } catch (Exception e) {
+                    log("LEGACY FAIL " + e);
+                }
+            });
+            step(20, () -> mc().stop());
             return;
         }
         if ("turns".equals(System.getProperty("tetraform.selftest.mode"))) {
             buildTurns();
+            return;
+        }
+        if ("look".equals(System.getProperty("tetraform.selftest.mode"))) {
+            buildLook();
             return;
         }
         if ("shaders".equals(System.getProperty("tetraform.selftest.mode"))) {
@@ -959,12 +1057,21 @@ public final class DevSelfTest {
         step(20, () -> {
             mc().player.setXRot(20);
             cmd("gamemode survival");
-            cmd("summon creeper " + (x + 2.5) + " " + py + " " + (z - 1.5) + " " + (w + 0.5));
+            cmd("summon creeper " + (x + 2.5) + " " + py + " " + (z - 1.5) + " " + (w + 0.5) + " {Tags:[\"t\"]}");
         });
         step(5, () -> server(l -> {
-            for (var e : l.getAllEntities()) if (e instanceof net.minecraft.world.entity.monster.Creeper c) c.ignite();
+            for (var e : l.getAllEntities()) if (e instanceof net.minecraft.world.entity.monster.Creeper c && c.entityTags().contains("t")) {
+                c.ignite();
+                var sp = l.getServer().getPlayerList().getPlayers().get(0);
+                float seen = dev.tetraform.world.Access4.inSlice(dev.tetraform.world.ServerWorld4.get(l), dev.tetraform.world.W4.get(c), () -> net.minecraft.world.level.ServerExplosion.getSeenPercent(c.position(), sp));
+                log("test creeper: vanilla exposure " + seen + ", ground " + c.onGround() + " block below " + l.getBlockState(c.blockPosition().below()));
+                log("test creeper lit at " + c.position() + " w " + dev.tetraform.world.W4.get(c) + ", player at " + ClientState4.pos + " health " + mc().player.getHealth() + " mode " + mc().gameMode.getPlayerMode());
+            }
         }));
         step(60, () -> {
+            server(l -> {
+                for (var e : l.getAllEntities()) if (e.entityTags().contains("t")) log("test creeper still there: " + e + " swell " + ((net.minecraft.world.entity.monster.Creeper) e).getSwelling(1));
+            });
             log("health after creeper: " + mc().player.getHealth());
             cmd("tetra probe " + at(2, py - 1, -2));
             cmd("gamerule tetraform:creepers_spare_terrain");

@@ -58,7 +58,10 @@ public final class TetraformClient {
         ClientNet4.drain();
         ClientChunks4.tick();
         LocalPlayer player = mc.player;
-        if (player != null) Movement4.preTick(player);
+        if (player != null) {
+            Movement4.preTick(player);
+            MovingBlocks4.tick(player);
+        }
     }
 
     private static final Hooks4.Local LOCAL = new Hooks4.Local() {

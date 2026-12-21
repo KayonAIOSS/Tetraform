@@ -78,6 +78,12 @@ public final class Movement4 {
         if (p != null) setWorldVelocity(p, velocity(p).add(v));
     }
 
+    /** A slime block on a piston: the speed along the way it moves becomes one block per tick. */
+    static void launch(LocalPlayer p, dev.tetraform.math.Direction4 d) {
+        Vec4 v = velocity(p);
+        setWorldVelocity(p, new Vec4(d.axis == 0 ? d.sign : v.x(), d.axis == 1 ? d.sign : v.y(), d.axis == 2 ? d.sign : v.z(), d.axis == 3 ? d.sign : v.w()));
+    }
+
     /** The server set the player's velocity (being hit): vanilla knows its x, y, z. */
     public static void setMotion(LocalPlayer player, Vec3 v) {
         setWorldVelocity(player, new Vec4(v.x, v.y, v.z, velocity(player).w()));
@@ -155,7 +161,7 @@ public final class Movement4 {
     }
 
     /** Moves along the hidden axis; false if something is in the way. */
-    private static boolean step(LocalPlayer player, double by) {
+    static boolean step(LocalPlayer player, double by) {
         SliceFrame f = ClientState4.FRAME;
         double depth = f.depthOf(ClientState4.pos), end = depth + by;
         boolean clear = true;

@@ -236,10 +236,14 @@ public final class Section4 {
 
     // ---- serialization: palette as global state ids, then packed data ----
 
-    public void write(java.io.DataOutput out) throws java.io.IOException {
+    /** {@code named}: for a file, with block names, which outlive changes to the list of blocks. Else with state numbers. */
+    public void write(java.io.DataOutput out, boolean named) throws java.io.IOException {
         Storage s = storage;
         out.writeShort(s.paletteSize);
-        for (int i = 0; i < s.paletteSize; i++) out.writeInt(Block.getId(s.palette[i]));
+        for (int i = 0; i < s.paletteSize; i++) {
+            if (named) out.writeUTF(States4.name(s.palette[i]));
+            else out.writeInt(Block.getId(s.palette[i]));
+        }
         out.writeByte(s.bits);
         if (s.bits != 0) {
             out.writeInt(s.data.length);
@@ -247,10 +251,13 @@ public final class Section4 {
         }
     }
 
-    public static Section4 read(java.io.DataInput in) throws java.io.IOException {
+    /** {@code format}: 0 for files from before 0.3.12 (state numbers of that time), 1 names, 2 today's state numbers. */
+    public static Section4 read(java.io.DataInput in, int format) throws java.io.IOException {
         int n = in.readShort();
         BlockState[] pal = new BlockState[Math.max(1, n)];
-        for (int i = 0; i < n; i++) pal[i] = Block.stateById(in.readInt());
+        for (int i = 0; i < n; i++) {
+            pal[i] = format == 1 ? States4.byName(in.readUTF()) : format == 0 ? States4.old(in.readInt()) : Block.stateById(in.readInt());
+        }
         int bits = in.readByte();
         Section4 sec = new Section4(pal[0]);
         if (bits != 0) {

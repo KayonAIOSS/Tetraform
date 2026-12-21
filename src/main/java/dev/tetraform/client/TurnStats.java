@@ -94,6 +94,25 @@ public final class TurnStats {
                 + (heights ? " H" : "") + (glow ? " L" : ""), 1, Integer::sum);
     }
 
+    private static final java.util.concurrent.atomic.LongAdder PANELS = new java.util.concurrent.atomic.LongAdder(), PANEL_NANOS = new java.util.concurrent.atomic.LongAdder(),
+            LIT = new java.util.concurrent.atomic.LongAdder(), UNLIT = new java.util.concurrent.atomic.LongAdder(), LIGHT_NANOS = new java.util.concurrent.atomic.LongAdder();
+
+    public static void panel(long nanos) {
+        PANELS.increment();
+        PANEL_NANOS.add(nanos);
+    }
+
+    public static void light(long nanos, boolean any) {
+        (any ? LIT : UNLIT).increment();
+        LIGHT_NANOS.add(nanos);
+    }
+
+    /** What building panels has cost so far. */
+    static String panels() {
+        long n = Math.max(1, PANELS.sum()), ns = PANEL_NANOS.sum(), l = LIGHT_NANOS.sum();
+        return n + " panels in " + ns / 1_000_000 + " ms (" + ns / n + " ns each), of that light " + l / 1_000_000 + " ms for " + LIT + " lit and " + UNLIT + " dark sections";
+    }
+
     static synchronized String report() {
 
         String s = "columns missing at start " + columnsMissingAtStart + ", all there after " + ms(columnsAt)

@@ -18,7 +18,7 @@ worlds created before the mod was installed.
 | **Terrain** | The height field is a function of (x, z, w). Caves come from 4D simplex noise and trees grow hyperspherical canopies. Generation runs off-thread. |
 | **Neighbours** | Every block has **8** face neighbours (`Direction4`: ±x, ±y, ±z, ±w). Face culling, redstone, fluids and light all use them. |
 | **Physics** | Vanilla's own movement and collision code, run in the 3D space you see: x and y never rotate, so every block is a plain box in your view at any zw angle, and walking, stepping, sneaking at edges, swimming, ladders, elytra and boats are the real thing. You only touch what is drawn in your slice. |
-| **Redstone** | Vanilla's redstone, block for block the same inside a W layer (checked against vanilla's own on random machines): dust, repeaters, comparators, observers, pistons, hoppers, with vanilla's tick order and priorities. Dust and signals also run along W. |
+| **Redstone** | Vanilla's redstone, block for block the same inside a W layer (checked against vanilla's own on random machines): dust, repeaters, comparators, observers, pistons, hoppers, with vanilla's tick order and priorities. Dust and signals also run along W, and pistons, repeaters, comparators, observers, dispensers, droppers, hoppers, levers, buttons and wall torches can **point along W**, both ways (`along_w=1` in commands): turn the slice to 90° or 270° and place them as usual. |
 | **Fluids / gravity / TNT** | Water and lava follow vanilla's flow rules with six horizontal directions instead of four, and give exactly vanilla's result inside a walled-off W layer. Sand, gravel and anvils fall. TNT blows up a 4D ball and sets off TNT in other layers. |
 | **Creatures** | **Every vanilla creature** (animals, monsters, villagers, iron golems) and every item entity has a W coordinate. Each one runs its normal vanilla AI inside its own x-y-z slice, so pathfinding, line of sight, sun burning and doors all work against the 4D world. Creatures drift into neighbouring W layers now and then, and a hunting monster lines its W up with its target. They are drawn with their **vanilla models** (player skins and skin-layer mods included). They only see, attack and collide with things in their own slice. Your W rotation changes only what you see: when you snap ana with `Z`, a cow looking at you doesn't appear to turn. Walk forward and you leave its slice, so it disappears. |
 | **Structures** | Vanilla **villages** (built from vanilla's own template pools, with villagers, golems and animals), **ruined portals**, **igloos** and **shipwrecks**. Each one takes two of the horizontal axes as its basis: template x/z become (x, z), (z, x), (x, w) or (w, x), and it is one layer thick along the remaining axis. An x-w village is seen whole at zw 90°; a transposed one comes out mirrored. |
@@ -58,6 +58,11 @@ form a closed polyhedron. Unit tests check closure with the divergence theorem a
 The faces are emitted through NeoForge's `AddSectionGeometryEvent` into **normal chunk-section meshes**, with
 real block textures from the baked models (grass overlays and tints included), directional shading for any
 normal (W faces included), 4D sky light and block light from 4D emitters.
+
+Block light is a full 4D flood fill (`Light4`): it fades by one per block along x, y, z and w and has to go around
+whatever is opaque, so a wall keeps a torch's light out, in the layers beside it too. Smooth lighting follows
+vanilla's option. A block's side is a cube in 4D, so it has 8 corners, each shaded by the 8 blocks around it (vanilla:
+4 corners, 4 blocks); where nothing changes along W this gives exactly what vanilla gives.
 
 Sky light passes through leaves, glass, plants and water, and it spreads sideways under solid cover, one level
 per block across all three horizontal axes (x, z and w). The ground under a tree stays lit; the ground under a
@@ -276,7 +281,7 @@ the mod jar. You must be logged in to GitHub to download artifacts.
 To build locally:
 
 ```
-./gradlew build            # -> build/libs/tetraform-0.3.11.jar (needs JDK 25)
+./gradlew build            # -> build/libs/tetraform-0.3.12.jar (needs JDK 25)
 ./gradlew test             # 4D math tests
 ./gradlew runClient        # optional: -PautoJoin=host:port
 ./gradlew runServer
@@ -284,14 +289,14 @@ To build locally:
 
 ## Known limitations
 
-* Pistons, repeaters, comparators and observers face along x, y or z only: no block can point along W. Dust and
-  direct signals do go along W.
 * Nether portals work in the x-y, z-y and w-y planes; tilted frames (at an in-between zw angle) don't light.
   End portal frames must be in an x-z plane, as in vanilla.
 * Non-cube shapes are lifted to hyperboxes (slabs span the full W range; torches and posts are thin in W),
   rendered with the face sprite of their model. They are not rendered with their full 3D model.
-* Lighting is approximate: sky light uses the 4D canopy and spreads up to 4 blocks sideways, and block light
-  comes from emitters by 4D Manhattan distance. It is not a full flood fill.
+* Sky light is approximate: it uses the 4D canopy and spreads up to 4 blocks sideways, through walls as well. (Light
+  from torches, lava and so on is exact.)
+* Worlds saved by 0.3.12 or later can't be opened by older versions: blocks are saved by name now instead of by number.
+  Worlds from older versions open normally and are converted as they are saved.
 * Structures appear only in terrain generated with this version. Structure processors (mossy variation, crops) are
   skipped. Maps are not 4D-aware.
 * Villages generated before this version keep their bare dirt street tiles (template air used to be written into

@@ -112,6 +112,9 @@ public final class Space4 {
             Minecraft mc = Minecraft.getInstance();
             return ClientState4.active && mc != null && level == mc.level && mc.isSameThread() ? VIEW : null;
         };
+        View4.moving = (v, box, out) -> {
+            if (v.level == ClientState4.LEVEL) MovingBlocks4.solids(v, box, out);
+        };
         ViewHooks4.clientEntities = (box, out) -> {
             Minecraft mc = Minecraft.getInstance();
             if (mc.level == null || mc.player == null) return;
@@ -227,6 +230,7 @@ public final class Space4 {
     static void reset() {
         HELD.clear();
         CRACKS.clear();
+        MovingBlocks4.clear();
         Pick4.reset();
         Movement4.stop();
     }

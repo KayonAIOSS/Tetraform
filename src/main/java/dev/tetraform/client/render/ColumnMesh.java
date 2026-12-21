@@ -3,11 +3,13 @@ package dev.tetraform.client.render;
 import dev.tetraform.client.ClientLevel4;
 import dev.tetraform.world.BlockShapes4;
 import dev.tetraform.world.Column4;
+import dev.tetraform.world.Light4;
 import dev.tetraform.world.Section4;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.Fluids;
 
-import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -26,18 +28,18 @@ public final class ColumnMesh {
     public static final int SKY_SPREAD = 4;
 
     static final int SOLID = 0, OTHER = 1, WATER = 2, LAVA = 3;
+    /** Blocks that aren't opaque but still darken the corners next to them (leaves...). */
+    static final int SHADE = 4, CLASSES = 5;
 
     /** One 16^4 section. */
     static final class Sec {
         int version;
-        /** Rows by class (SOLID, OTHER, WATER, LAVA), each indexed (w &lt;&lt; 8) | (y &lt;&lt; 4) | z with x as the bit. */
+        /** Rows by class (SOLID, OTHER, WATER, LAVA, SHADE), each indexed (w &lt;&lt; 8) | (y &lt;&lt; 4) | z with x as the bit. */
         volatile short[][] rows;
         /** Panels by (w &lt;&lt; 4) | z. */
         final AtomicReferenceArray<long[]> panels = new AtomicReferenceArray<>(256);
-        /** Block light in the plane of each z-w square: 18 x 18 bytes, x and y from -1 to 16. */
-        AtomicReferenceArray<byte[]> glow;
-        /** Known to have no light source within reach. */
-        volatile boolean dark;
+        /** Block light ({@link Light4#flood}), or null if not known (any more). */
+        volatile byte[] light;
         int bytes;
         int built;
 
@@ -58,7 +60,7 @@ public final class ColumnMesh {
             return p.length == 0 ? 4 : 24 + p.length * 8;
         }
 
-        synchronized void drop(boolean blocks, int z0, int z1, int w0, int w1) {
+        synchronized void drop(boolean blocks, boolean lights, int z0, int z1, int w0, int w1) {
             version++;
             if (blocks && rows != null) {
                 int n = 0;
@@ -74,8 +76,27 @@ public final class ColumnMesh {
                 bytes -= d;
                 BYTES.addAndGet(-d);
             }
-            glow = null;
-            dark = false;
+            if (lights) forgetLight();
+        }
+
+        synchronized void forgetLight() {
+            if (light != null && light.length > 0) BYTES.addAndGet(-light.length);
+            light = null;
+        }
+
+        synchronized void storeLight(int v, byte[] l) {
+            if (v != version || light != null) return;
+            light = l;
+            if (l.length == 0) return;
+            BYTES.addAndGet(l.length);
+            LIT.add(this);
+            // the panels keep what they have read: the oldest can be worked out again if it is ever needed
+            for (long n = LIT_COUNT.incrementAndGet(), most = PanelWarmer.limit() / 8 / l.length; n > most; n = LIT_COUNT.get()) {
+                Sec old = LIT.poll();
+                if (old == null) break;
+                LIT_COUNT.decrementAndGet();
+                if (old != this) old.forgetLight();
+            }
         }
 
         synchronized void storeRows(int v, short[][] r) {
@@ -86,16 +107,10 @@ public final class ColumnMesh {
             BYTES.addAndGet(n);
         }
 
-        synchronized void storeDark(int v) {
-            if (v == version) dark = true;
-        }
-
-        synchronized void storeGlow(int v, int zw, byte[] g) {
-            if (v != version) return;
-            if (glow == null) glow = new AtomicReferenceArray<>(256);
-            glow.set(zw, g);
-        }
     }
+
+    private static final java.util.concurrent.ConcurrentLinkedQueue<Sec> LIT = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private static final AtomicLong LIT_COUNT = new AtomicLong();
 
     final Column4 col;
     final Sec[] secs = new Sec[Column4.SECTIONS];
@@ -133,12 +148,12 @@ public final class ColumnMesh {
             if (blocks && heights) opaqueTop = null;
             if (blocks && emitters) emit = null;
         }
-        for (int sy = Math.max(0, sy0); sy <= Math.min(secs.length - 1, sy1); sy++) secs[sy].drop(blocks, z0, z1, w0, w1);
+        for (int sy = Math.max(0, sy0); sy <= Math.min(secs.length - 1, sy1); sy++) secs[sy].drop(blocks, emitters, z0, z1, w0, w1);
     }
 
     /** Gives back all memory (the column is gone, or the cache is over budget). Later requests build again. */
     public void free() {
-        for (Sec s : secs) s.drop(true, 0, 15, 0, 15);
+        for (Sec s : secs) s.drop(true, true, 0, 15, 0, 15);
         synchronized (this) {
             version++;
             sky = null;
@@ -151,7 +166,7 @@ public final class ColumnMesh {
 
     // ------------------------------------------------------------------ bit rows
 
-    private static final short[][] NO_ROWS = new short[4][];
+    private static final short[][] NO_ROWS = new short[CLASSES][];
 
     /** Class bits of a block state for the rows. */
     private static int classOf(BlockState s) {
@@ -159,6 +174,7 @@ public final class ColumnMesh {
         if (BlockShapes4.fullOpaque(s)) return 1 << SOLID;
         var f = s.getFluidState();
         int m = 1 << OTHER;
+        if (s.getShadeBrightness(EmptyBlockGetter.INSTANCE, BlockPos.ZERO) < 0.5f) m |= 1 << SHADE;
         if (!f.isEmpty()) {
             if (f.getType().isSame(Fluids.WATER)) m |= 1 << WATER;
             else if (f.getType().isSame(Fluids.LAVA)) m |= 1 << LAVA;
@@ -172,7 +188,7 @@ public final class ColumnMesh {
         if (r != null) return r;
         int v = s.version();
         Section4 sec = col.section(sy);
-        r = sec == null || sec.isEmpty() ? NO_ROWS : sec.classify(ColumnMesh::classOf, 4);
+        r = sec == null || sec.isEmpty() ? NO_ROWS : sec.classify(ColumnMesh::classOf, CLASSES);
         s.storeRows(v, r);
         return r;
     }
@@ -266,51 +282,20 @@ public final class ColumnMesh {
         return best;
     }
 
+    /** Below this height {@link #skyLight} is 0 at entry i of the column. */
+    static int darkBelow(byte[] sky, int i) {
+        return (sky[SKY_SPREAD * 4096 + i] & 255) - 5;
+    }
+
     // ------------------------------------------------------------------ block light
 
-    private static final int[][] DARK = new int[0][];
+    private static final int[][] DARK = Light4.DARK;
 
-    /**
-     * Light sources by (w &lt;&lt; 4) | z, each packed as y &lt;&lt; 8 | x &lt;&lt; 4 | light. A source with sources at
-     * least as bright on all eight sides adds nothing (whatever it reaches, a neighbour reaches sooner), so only the
-     * skin of a lava sea is listed.
-     */
     private int[][] emitters() {
         int[][] e = emit;
         if (e != null) return e;
         int v = version();
-        int[][] out = null;
-        int[] count = null;
-        for (int sy = 0; sy < Column4.SECTIONS; sy++) {
-            Section4 sec = col.section(sy);
-            if (sec == null || sec.emitterCount() == 0) continue;
-            int[] top = {0};
-            sec.paletteAny(st -> { top[0] = Math.max(top[0], st.getLightEmission()); return false; });
-            short[][] r = sec.classify(st -> st.getLightEmission() <= 0 ? 0 : st.getLightEmission() == top[0] ? 3 : 1, 2);
-            short[] any = r[0], max = r[1];
-            if (any == null) continue;
-            if (out == null) { out = new int[256][]; count = new int[256]; }
-            for (int i = 0; i < 4096; i++) {
-                int bits = any[i] & 0xFFFF;
-                if (bits == 0) continue;
-                int z = i & 15, y = i >> 4 & 15, w = i >> 8;
-                if (max != null && max[i] != 0 && z > 0 && z < 15 && y > 0 && y < 15 && w > 0 && w < 15) {
-                    int m = max[i] & 0xFFFF;
-                    bits &= ~(m & m << 1 & m >> 1 & max[i - 1] & max[i + 1] & max[i - 16] & max[i + 16] & max[i - 256] & max[i + 256]);
-                }
-                int zw = w << 4 | z;
-                for (; bits != 0; bits &= bits - 1) {
-                    int x = Integer.numberOfTrailingZeros(bits);
-                    int l = sec.get(i << 4 | x).getLightEmission();
-                    int[] a = out[zw];
-                    if (a == null) a = out[zw] = new int[4];
-                    else if (count[zw] == a.length) a = out[zw] = Arrays.copyOf(a, a.length * 2);
-                    a[count[zw]++] = (sy * 16 + y) << 8 | x << 4 | l;
-                }
-            }
-        }
-        if (out == null) out = DARK;
-        else for (int i = 0; i < 256; i++) if (out[i] != null) out[i] = Arrays.copyOf(out[i], count[i]);
+        int[][] out = Light4.emitters(col);
         synchronized (this) {
             if (v == version) emit = out;
         }
@@ -322,87 +307,57 @@ public final class ColumnMesh {
         return emitters() != DARK;
     }
 
-    static final byte[] NO_GLOW = new byte[0];
-    /** Is there any light source in the 81 sections around section sy (as far as light can come from)? */
-    private boolean lit(ClientLevel4 level, int sy) {
-        for (int i = 0; i < 27; i++) {
-            Column4 c = i == 13 ? col : level.getColumn(col.cx + i % 3 - 1, col.cz + i / 3 % 3 - 1, col.cw + i / 9 - 1);
-            if (c == null) continue;
-            for (int y = Math.max(0, sy - 1); y <= Math.min(Column4.SECTIONS - 1, sy + 1); y++) {
-                Section4 s = c.section(y);
-                if (s != null && s.emitterCount() > 0) return true;
-            }
+    private record World(ClientLevel4 level) implements Light4.Source {
+        @Override
+        public Column4 column(int cx, int cz, int cw) {
+            return level.getColumn(cx, cz, cw);
         }
-        return false;
+
+        @Override
+        public short[] solid(Column4 c, int sy) {
+            return of(c).rows(sy)[SOLID];
+        }
+
+        @Override
+        public int[][] emitters(Column4 c) {
+            return of(c).emitters();
+        }
     }
 
-    private static final int GW = 48; // 16 blocks plus 16 either side
-    private static final ThreadLocal<int[]> GLOW = ThreadLocal.withInitial(() -> new int[GW * GW]);
+    /** Block light of section sy, for {@link Light4#at}. */
+    byte[] light(ClientLevel4 level, int sy) {
+        Sec s = secs[sy];
+        byte[] l = s.light;
+        if (l != null) return l;
+        int v = s.version();
+        long t0 = dev.tetraform.client.TurnStats.ENABLED ? System.nanoTime() : 0;
+        l = Light4.flood(new World(level), col.cx, sy, col.cz, col.cw);
+        if (t0 != 0) dev.tetraform.client.TurnStats.light(System.nanoTime() - t0, l.length > 0);
+        s.storeLight(v, l);
+        return l;
+    }
+
+    /** Main thread: the most light there can be at a block, without working anything out. */
+    public int knownLight(ClientLevel4 level, int x, int y, int z, int w) {
+        byte[] l = secs[y >> 4].light;
+        if (l != null) return Light4.at(l, x & 15, y & 15, z & 15, w & 15);
+        return Light4.lit(new World(level), col.cx, y >> 4, col.cz, col.cw) ? 15 : 0;
+    }
 
     /**
-     * Block light over section sy of the z-w square (lz, lw), for x and y from -1 to 16 (index (y + 1) * 18 + x + 1),
-     * or an empty array if it is dark. Light fades by one per block along each of the four axes, so first every
-     * source is flattened onto this square's plane (losing its z and w distance), then one sweep each way along x
-     * and along y spreads it: the cost doesn't depend on how many sources there are.
+     * A column came or went that light may now go through or no longer has to go around: forgets the block light in reach
+     * wherever there is any. Returns whether there was.
      */
-    byte[] glow(ClientLevel4 level, int sy, int lz, int lw) {
-        Sec s = secs[sy];
-        if (s.dark) return NO_GLOW;
-        int zw = lw << 4 | lz;
-        AtomicReferenceArray<byte[]> cache = s.glow;
-        byte[] g = cache == null ? null : cache.get(zw);
-        if (g != null) return g;
-        int v = s.version();
-        if (cache == null && !lit(level, sy)) {
-            s.storeDark(v);
-            return NO_GLOW;
+    public boolean relight(ClientLevel4 level, int z0, int z1, int w0, int w1) {
+        boolean any = false;
+        World src = new World(level);
+        for (int sy = 0; sy < secs.length; sy++) {
+            Sec s = secs[sy];
+            if (s.light == null && s.built == 0 || !Light4.lit(src, col.cx, sy, col.cz, col.cw)) continue;
+            s.drop(false, true, z0, z1, w0, w1);
+            any = true;
         }
-        int[] f = null;
-        int y0 = sy * 16 - 16;
-        for (int dw = -14; dw <= 14; dw++) {
-            int r = 14 - Math.abs(dw), w = lw + dw, cw = w >> 4;
-            for (int cz = (lz - r) >> 4; cz <= (lz + r) >> 4; cz++) for (int cx = -1; cx <= 1; cx++) {
-                Column4 c = cx == 0 && cz == 0 && cw == 0 ? col : level.getColumn(col.cx + cx, col.cz + cz, col.cw + cw);
-                if (c == null) continue;
-                int[][] em = of(c).emitters();
-                if (em == DARK) continue;
-                for (int z = Math.max(lz - r, cz * 16); z <= Math.min(lz + r, cz * 16 + 15); z++) {
-                    int[] list = em[(w & 15) << 4 | z & 15];
-                    if (list == null) continue;
-                    int loss = Math.abs(dw) + Math.abs(z - lz);
-                    for (int e : list) {
-                        int y = (e >> 8) - y0, l = (e & 15) - loss;
-                        if (l <= 0 || y < 0 || y >= GW) continue;
-                        if (f == null) {
-                            f = GLOW.get();
-                            Arrays.fill(f, 0);
-                        }
-                        int i = y * GW + (e >> 4 & 15) + cx * 16 + 16;
-                        if (l > f[i]) f[i] = l;
-                    }
-                }
-            }
-        }
-        if (f == null) {
-            g = NO_GLOW;
-        } else {
-            for (int y = 0; y < GW; y++) {
-                int i = y * GW;
-                for (int x = 1; x < GW; x++) f[i + x] = Math.max(f[i + x], f[i + x - 1] - 1);
-                for (int x = GW - 2; x >= 0; x--) f[i + x] = Math.max(f[i + x], f[i + x + 1] - 1);
-            }
-            for (int i = GW; i < GW * GW; i++) f[i] = Math.max(f[i], f[i - GW] - 1);
-            for (int i = GW * GW - GW - 1; i >= 0; i--) f[i] = Math.max(f[i], f[i + GW] - 1);
-            g = new byte[18 * 18];
-            boolean lit = false;
-            for (int y = 0; y < 18; y++) for (int x = 0; x < 18; x++) {
-                g[y * 18 + x] = (byte) Math.max(0, f[(y + 15) * GW + x + 15]);
-                lit |= g[y * 18 + x] > 0;
-            }
-            if (!lit) g = NO_GLOW;
-        }
-        s.storeGlow(v, zw, g);
-        return g;
+        return any;
     }
 
     public static int skyLight(ClientLevel4 level, Column4 c, int x, int y, int z, int w) {
@@ -410,7 +365,6 @@ public final class ColumnMesh {
     }
 
     public static int blockLight(ClientLevel4 level, Column4 c, int x, int y, int z, int w) {
-        byte[] g = of(c).glow(level, y >> 4, z & 15, w & 15);
-        return g.length == 0 ? 0 : g[((y & 15) + 1) * 18 + (x & 15) + 1];
+        return Light4.at(of(c).light(level, y >> 4), x & 15, y & 15, z & 15, w & 15);
     }
 }

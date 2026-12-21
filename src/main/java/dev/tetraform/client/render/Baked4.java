@@ -1,5 +1,6 @@
 package dev.tetraform.client.render;
 
+import dev.tetraform.world.AlongW;
 import dev.tetraform.world.BlockShapes4;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
@@ -11,6 +12,10 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DiodeBlock;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
+import net.minecraft.world.level.block.piston.PistonHeadBlock;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.state.BlockState;
@@ -75,6 +80,36 @@ public final class Baked4 {
                 case Y -> fy ? q.direction() : null;
                 default -> fz ? q.direction() : null;
             };
+            pair();
+        }
+
+        /** The same picture on another flat rectangle facing d. */
+        Quad(Quad q, Direction d, TextureAtlasSprite to, float[] x, float[] y, float[] z, float[] u, float[] v) {
+            sprite = to;
+            layer = q.layer;
+            emission = q.emission;
+            plain = q.plain;
+            color = shade(q.plain, switch (d) {
+                case UP -> 1.0f;
+                case DOWN -> 0.5f;
+                case NORTH, SOUTH -> 0.8f;
+                default -> 0.6f;
+            });
+            for (int i = 0; i < 4; i++) {
+                this.x[i] = x[i];
+                this.y[i] = y[i];
+                this.z[i] = z[i];
+                this.u[i] = to.getU((u[i] - q.sprite.getU0()) / (q.sprite.getU1() - q.sprite.getU0()));
+                this.v[i] = to.getV((v[i] - q.sprite.getV0()) / (q.sprite.getV1() - q.sprite.getV0()));
+            }
+            nx = d.getStepX();
+            ny = d.getStepY();
+            nz = d.getStepZ();
+            flat = d;
+            pair();
+        }
+
+        private void pair() {
             // pair every vertex with the one across the face along z
             for (int i = 0; i < 4; i++) {
                 int o = -1;
@@ -112,7 +147,15 @@ public final class Baked4 {
     /** Light the block itself gives off. */
     public final int emission;
 
-    private Baked4(BlockState state, int kind, Variant[] variants) {
+    /** Self-test: what smooth light costs. */
+    private static final boolean FLAT = dev.tetraform.client.TurnStats.ENABLED && new java.io.File("flat.flag").exists();
+
+    /** Smooth light, as vanilla decides it: not for glowing blocks, plants, torches... */
+    final boolean smooth;
+    /** By direction, for smooth light: 0 no flat side, 1 a side at the block's surface, 2 one further in (a slab's top). */
+    final byte[] sides = new byte[6];
+
+    private Baked4(BlockState state, int kind, Variant[] variants, boolean smooth) {
         this.state = state;
         this.kind = kind;
         this.variants = variants;
@@ -121,6 +164,107 @@ public final class Baked4 {
         this.single = one;
         this.offset = state.hasOffsetFunction();
         this.emission = state.getLightEmission();
+        this.cut = variants != null && AlongW.cut(state);
+        this.turned = AlongW.is(state);
+        this.smooth = smooth && !FLAT;
+        if (smooth && kind == MODEL) for (Quad[] qs : variants[0].faces) for (Quad q : qs) {
+            if (q.flat == null) continue;
+            float at = switch (q.flat.getAxis()) { case X -> q.x[0]; case Y -> q.y[0]; default -> q.z[0]; };
+            if (q.flat.getAxisDirection() == Direction.AxisDirection.NEGATIVE) at = 1 - at;
+            int i = q.flat.ordinal();
+            if (at > 0.999f) sides[i] = 1;
+            else if (sides[i] == 0) sides[i] = 2;
+        }
+    }
+
+    // ------------------------------------------------------------------ cut across
+
+    private volatile Baked4 across;
+    /** Looks different from the side than from the end, and points along its model's z. */
+    final boolean cut;
+    final boolean turned;
+
+    /** The model as a slice that runs across the way the block points shows it: the same all along that slice. */
+    Baked4 across() {
+        Baked4 a = across;
+        if (a == null) across = a = cutAcross();
+        return a;
+    }
+
+    private static TextureAtlasSprite spriteOf(BlockState s, Direction d) {
+        for (Quad q : get(s).variants[0].faces[d.ordinal()]) return q.sprite;
+        return null;
+    }
+
+    /** A picture that shows which way the block points is replaced: from the end that can't be seen. */
+    private static TextureAtlasSprite plain(TextureAtlasSprite s) {
+        TextureAtlasSprite r = switch (s.contents().name().getPath()) {
+            case "block/piston_side" -> spriteOf(Blocks.PISTON.defaultBlockState().setValue(PistonBaseBlock.FACING, Direction.UP), Direction.DOWN);
+            case "block/observer_top" -> spriteOf(Blocks.OBSERVER.defaultBlockState(), Direction.EAST);
+            case "block/repeater", "block/repeater_on", "block/comparator", "block/comparator_on" -> spriteOf(Blocks.SMOOTH_STONE.defaultBlockState(), Direction.UP);
+            default -> s;
+        };
+        return r == null ? s : r;
+    }
+
+    private Baked4 cutAcross() {
+        boolean diode = state.getBlock() instanceof DiodeBlock, head = state.getBlock() instanceof PistonHeadBlock;
+        Variant[] vs = new Variant[variants.length];
+        boolean any = false;
+        for (int i = 0; i < vs.length; i++) {
+            if (single && i > 0) {
+                vs[i] = vs[0];
+                continue;
+            }
+            List<List<Quad>> out = new ArrayList<>();
+            for (int d = 0; d < 7; d++) out.add(new ArrayList<>());
+            for (int d = 0; d < 7; d++) for (Quad q : variants[i].faces[d]) {
+                if (q.flat == null || q.flat.getAxis() == Direction.Axis.Z) continue;
+                float z0 = min(q.z), z1 = max(q.z);
+                // a repeater's torches are left out, only its plate runs the whole length
+                if (diode ? z0 > 0.001f || z1 < 0.999f : z0 > 0.5f || z1 < 0.5f) continue;
+                float[] z = new float[4];
+                for (int k = 0; k < 4; k++) z[k] = (q.z[k] - z0) / (z1 - z0);
+                TextureAtlasSprite to = head ? q.sprite : plain(q.sprite);
+                Quad n = new Quad(q, q.flat, to, q.x, q.y, z, q.u, q.v);
+                out.get(d).add(n);
+                any = true;
+                if (q.flat == Direction.EAST) caps(n, west(variants[i], q), out);
+            }
+            vs[i] = new Variant();
+            for (int d = 0; d < 7; d++) vs[i].faces[d] = out.get(d).toArray(new Quad[0]);
+        }
+        return any ? new Baked4(state, kind, vs, smooth) : this;
+    }
+
+    private static float min(float[] a) { return Math.min(Math.min(a[0], a[1]), Math.min(a[2], a[3])); }
+
+    private static float max(float[] a) { return Math.max(Math.max(a[0], a[1]), Math.max(a[2], a[3])); }
+
+    /** The x of the side opposite to an east side: how far the block's cross-section reaches. */
+    private static float west(Variant v, Quad east) {
+        float best = 0;
+        for (Quad[] f : v.faces) for (Quad q : f) {
+            if (q.flat == Direction.WEST && Math.abs(min(q.y) - min(east.y)) < 1.0E-3f && Math.abs(max(q.y) - max(east.y)) < 1.0E-3f && q.x[0] < east.x[0]) best = Math.max(best, q.x[0]);
+        }
+        return best;
+    }
+
+    /** The two ends of the cut, with the picture of the side. */
+    private static void caps(Quad q, float x0, List<List<Quad>> out) {
+        float x1 = q.x[0], y0 = min(q.y), y1 = max(q.y);
+        // texture at the side's corners: top left, bottom left, bottom right, top right (left is z = 1 seen from the east)
+        float[] u = new float[4], v = new float[4];
+        for (int c = 0; c < 4; c++) {
+            boolean top = c == 0 || c == 3, left = c < 2;
+            for (int k = 0; k < 4; k++) if ((q.y[k] > (y0 + y1) / 2) == top && (q.z[k] > 0.5f) == left) {
+                u[c] = q.u[k];
+                v[c] = q.v[k];
+            }
+        }
+        float[] y = {y1, y0, y0, y1};
+        out.get(Direction.SOUTH.ordinal()).add(new Quad(q, Direction.SOUTH, q.sprite, new float[]{x0, x0, x1, x1}, y, new float[]{1, 1, 1, 1}, u, v));
+        out.get(Direction.NORTH.ordinal()).add(new Quad(q, Direction.NORTH, q.sprite, new float[]{x1, x1, x0, x0}, y, new float[]{0, 0, 0, 0}, u, v));
     }
 
     static int shade(int tint, float shade) {
@@ -169,12 +313,12 @@ public final class Baked4 {
     }
 
     private static Baked4 bake(BlockState s) {
-        if (s.isAir() || s.getBlock() instanceof LiquidBlock) return new Baked4(s, NONE, null);
+        if (s.isAir() || s.getBlock() instanceof LiquidBlock) return new Baked4(s, NONE, null, false);
         if (s.getRenderShape() != RenderShape.MODEL) {
             // drawn by code in vanilla: portals show as a box of their particle texture, the rest are invisible
             var b = s.getBlock();
             boolean box = b instanceof net.minecraft.world.level.block.EndPortalBlock || b instanceof net.minecraft.world.level.block.EndGatewayBlock;
-            return new Baked4(s, box ? BOX : NONE, null);
+            return new Baked4(s, box ? BOX : NONE, null, false);
         }
         var model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(s);
         List<List<BlockStateModelPart>> seen = new ArrayList<>();
@@ -207,7 +351,12 @@ public final class Baked4 {
         }
         boolean any = false;
         for (Variant v : built) for (Quad[] q : v.faces) any |= q.length > 0;
-        return new Baked4(s, !any ? NONE : cube ? CUBE : MODEL, vs);
+        boolean smooth = !seen.getFirst().isEmpty() && switch (seen.getFirst().getFirst().ambientOcclusion()) {
+            case TRUE -> true;
+            case DEFAULT -> s.getLightEmission() == 0;
+            case FALSE -> false;
+        };
+        return new Baked4(s, !any ? NONE : cube ? CUBE : MODEL, vs, smooth);
     }
 
     /** Is the quad flat on its cube face, with all corners at the block's corners? */

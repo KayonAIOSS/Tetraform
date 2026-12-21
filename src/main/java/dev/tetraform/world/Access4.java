@@ -235,7 +235,10 @@ public final class Access4 {
 
             @Override
             public boolean set(int x, int y, int z, BlockState state, int flags) {
-                return w.setBlock(new dev.tetraform.math.BlockPos4(x, y, zFixed, z), state, flags);
+                // the pieces a piston makes itself; anything it only moves keeps the way it lay
+                boolean piece = state.getBlock() instanceof net.minecraft.world.level.block.piston.PistonHeadBlock
+                        || state.getBlock() instanceof net.minecraft.world.level.block.piston.MovingPistonBlock;
+                return w.setBlock(new dev.tetraform.math.BlockPos4(x, y, zFixed, z), piece ? AlongW.placed(state) : state, flags);
             }
 
             @Override
@@ -314,8 +317,8 @@ public final class Access4 {
             ServerWorld4 w = ServerWorld4.getIfLoaded(sl);
             if (w == null) return null;
             if (e instanceof net.minecraft.server.level.ServerPlayer sp) {
-                Double mw = w.menuSlice(sp);
-                if (mw != null) return server(w, mw);
+                Mapper menu = w.menuSlice(sp);
+                if (menu != null) return menu;
             }
             return server(w, W4.get(e), false, e instanceof net.minecraft.world.entity.animal.Animal);
         }

@@ -74,6 +74,7 @@ public final class ClientNet4 {
         });
         e.register(Net4.OpenCommandBlock4S2C.TYPE, (p, ctx) -> CommandBlockScreen4.open(p));
         e.register(Net4.Ack4S2C.TYPE, (p, ctx) -> Space4.settle(p.seq()));
+        e.register(Net4.Piston4S2C.TYPE, (p, ctx) -> MovingBlocks4.start(p));
         e.register(Net4.Fx4S2C.TYPE, (p, ctx) -> Space4.effect(p));
         e.register(Net4.Impulse4S2C.TYPE, (p, ctx) -> Movement4.addImpulse(new Vec4(p.x(), p.y(), p.z(), p.w())));
     }

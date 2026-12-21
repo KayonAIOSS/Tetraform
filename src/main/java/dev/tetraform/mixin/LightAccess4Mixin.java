@@ -19,18 +19,17 @@ public abstract class LightAccess4Mixin {
         ServerLevel self = (ServerLevel) (Object) this;
         Access4.Mapper m = Access4.serverContext(self);
         if (m == null) return self.getLightEngine().getLayerListener(layer).getLightValue(pos);
-        int w = (int) Math.floor(m.w());
-        return layer == LightLayer.BLOCK ? m.world().blockLight(pos.getX(), pos.getY(), pos.getZ(), w)
-                : m.world().skyLight(pos.getX(), pos.getY(), pos.getZ(), w);
+        var p = m.at(pos.getX(), pos.getY(), pos.getZ());
+        return layer == LightLayer.BLOCK ? m.world().blockLight(p.x(), p.y(), p.z(), p.w()) : m.world().skyLight(p.x(), p.y(), p.z(), p.w());
     }
 
     public int getRawBrightness(BlockPos pos, int darkening) {
         ServerLevel self = (ServerLevel) (Object) this;
         Access4.Mapper m = Access4.serverContext(self);
         if (m == null) return self.getLightEngine().getRawBrightness(pos, darkening);
-        int w = (int) Math.floor(m.w());
-        int block = m.world().blockLight(pos.getX(), pos.getY(), pos.getZ(), w);
-        int sky = m.world().skyLight(pos.getX(), pos.getY(), pos.getZ(), w) - darkening;
+        var p = m.at(pos.getX(), pos.getY(), pos.getZ());
+        int block = m.world().blockLight(p.x(), p.y(), p.z(), p.w());
+        int sky = m.world().skyLight(p.x(), p.y(), p.z(), p.w()) - darkening;
         return Math.max(block, Math.max(0, sky));
     }
 }

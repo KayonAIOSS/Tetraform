@@ -106,6 +106,11 @@ public final class Blast4 {
         return out;
     }
 
+    /** {@link #seen}, for the self-test. */
+    public static float exposure(ServerWorld4 world, Vec4 at, Entity e, double w) {
+        return seen(world, at, e, w);
+    }
+
     /** The share of a body the blast can see, as vanilla samples it. */
     private static float seen(ServerWorld4 world, Vec4 at, Entity e, double w) {
         AABB b = e.getBoundingBox();
@@ -120,7 +125,10 @@ public final class Blast4 {
         return count == 0 ? 0 : (float) hits / count;
     }
 
-    /** Is there nothing solid on the straight line between two points? */
+    /**
+     * Is there nothing solid on the straight line between two points? As in vanilla, a line that only touches a block
+     * (runs along its face, or starts or ends on it, like the blast of a creeper standing on the floor) isn't blocked.
+     */
     static boolean clear(ServerWorld4 world, Vec4 a, Vec4 b) {
         Vec4 d = b.sub(a);
         double len = Math.sqrt(d.lengthSqr());
@@ -142,14 +150,14 @@ public final class Blast4 {
                 for (int i = 0; i < 4 && t0 <= t1; i++) {
                     double lo = cell[i] + c[i] - o[i], hi = cell[i] + c[i + 4] - o[i];
                     if (Math.abs(v[i]) < 1.0E-12) {
-                        if (lo > 0 || hi < 0) t1 = -1;
+                        if (lo >= -TOUCH || hi <= TOUCH) t1 = -1;
                         continue;
                     }
                     double p = lo / v[i], q = hi / v[i];
                     t0 = Math.max(t0, Math.min(p, q));
                     t1 = Math.min(t1, Math.max(p, q));
                 }
-                if (t0 <= t1) return false;
+                if (t0 < t1 - TOUCH && t0 < len - TOUCH && t1 > TOUCH) return false;
             }
             int k = 0;
             for (int i = 1; i < 4; i++) if (next[i] < next[k]) k = i;
@@ -159,6 +167,8 @@ public final class Blast4 {
         }
         return true;
     }
+
+    private static final double TOUCH = 1.0E-7;
 
     /** Vanilla's damage at a distance. */
     private static double amount(double dist, double reach, float exposure) {

@@ -104,6 +104,94 @@ public final class SliceMesher {
         int quads;
         BlockState block, layerFor;
         ChunkSectionLayer override;
+        /** Smooth light: whether it is on, the corners in use, and what they make of the four vertices at hand. */
+        boolean smoothLight;
+        int shades;
+        long cornerLight;
+        boolean smooth;
+        /** Where the panel has the shade and the light (0: the same all over) of the sides of the model at hand. */
+        long[] panel;
+        int sidesAt, sidesLight;
+
+        private boolean side(int d) {
+            shades = (int) (panel[sidesAt + (d >> 2)] >>> (d & 3) * 16) & 0xFFFF;
+            if (sidesLight != 0) cornerLight = panel[sidesLight + d];
+            return true;
+        }
+
+        final float[] ao = new float[4];
+        final int[] lights = new int[4];
+        /** Where in the unit z-w square the piece of line at hand starts and ends. */
+        float z0, w0, z1, w1;
+
+        /** Corner n: shade, sky and block light side by side, 16 bits each, so that all three are weighed in one go. */
+        private long corner(int n) {
+            return shades >>> n * 2 & 3 | (cornerLight >>> 32 + n * 4 & 15) << 16 | (cornerLight >>> n * 4 & 15) << 32;
+        }
+
+        private void vertex(int i, long sum) {
+            ao[i] = 1 - (sum & 0xFFFF) * (0.2f / 256);
+            lights[i] = (int) ((sum >>> 32) + 8 >> 4) | (int) ((sum >>> 16 & 0xFFFF) + 8 >> 4) << 16;
+        }
+
+        /** Light and shade of vertex i, at (a, b, c) between the corners. */
+        private void sample(int i, float a, float b, float c) {
+            int fa = (int) (a * 16 + 0.5f), fb = (int) (b * 4 + 0.5f), fc = (int) (c * 4 + 0.5f);
+            long sum = 0;
+            for (int n = 0; n < 8; n++) {
+                int f = ((n & 1) != 0 ? fa : 16 - fa) * ((n & 2) != 0 ? fb : 4 - fb) * ((n & 4) != 0 ? fc : 4 - fc);
+                if (f != 0) sum += f * corner(n);
+            }
+            vertex(i, sum);
+        }
+
+        /** The four z-w corners weighed for the two ends of the piece of line at hand (256 in all). */
+        private final int[][] ends = new int[2][4];
+
+        private void ends() {
+            for (int e = 0; e < 2; e++) {
+                int fz = (int) ((e == 0 ? z0 : z1) * 16 + 0.5f), fw = (int) ((e == 0 ? w0 : w1) * 16 + 0.5f);
+                ends[e][0] = (16 - fz) * (16 - fw);
+                ends[e][1] = fz * (16 - fw);
+                ends[e][2] = (16 - fz) * fw;
+                ends[e][3] = fz * fw;
+            }
+        }
+
+        /** Vertex i of a whole side that runs along the line: at its low or high x or y, and at one end. */
+        private void along(int i, int high, int end) {
+            int[] f = ends[end];
+            long sum = 0;
+            for (int n = 0; n < 4; n++) if (f[n] != 0) sum += f[n] * corner(n << 1 | high);
+            vertex(i, sum);
+        }
+
+        /** Vertex i of a whole side across the line, at corner (cx, cy) and t of 256 along the hidden axis. */
+        private void across(int i, int corner, int t) {
+            vertex(i, (256 - t) * corner(corner) + t * corner(corner | 4));
+        }
+
+        private static float brightness(float ao, int light) {
+            return ao * (16 + Math.max(light & 0xFFFF, light >> 16));
+        }
+
+        /** Starts the quad at its next corner, which splits it along the other diagonal. */
+        private void turn() {
+            turn(x); turn(y); turn(z); turn(u); turn(v); turn(ao);
+            int l = lights[0];
+            lights[0] = lights[1];
+            lights[1] = lights[2];
+            lights[2] = lights[3];
+            lights[3] = l;
+        }
+
+        private static void turn(float[] a) {
+            float t = a[0];
+            a[0] = a[1];
+            a[1] = a[2];
+            a[2] = a[3];
+            a[3] = t;
+        }
         /** Leave out the darker sides (the shader pack does its own). */
         boolean flat;
         boolean fluid;
@@ -128,12 +216,20 @@ public final class SliceMesher {
             if (reverse) {
                 // keep the first corner: some of vanilla's quads (and translucency sorting) care which one it is
                 swap(x); swap(y); swap(z); swap(u); swap(v);
+                if (smooth) {
+                    swap(ao);
+                    int t = lights[1];
+                    lights[1] = lights[3];
+                    lights[3] = t;
+                }
             }
+            // the two triangles share the brighter diagonal, so a dark corner stays a corner
+            if (smooth && l != ChunkSectionLayer.TRANSLUCENT && brightness(ao[0], lights[0]) + brightness(ao[2], lights[2]) < brightness(ao[1], lights[1]) + brightness(ao[3], lights[3]) - 0.01f) turn();
             if (direct != null) {
-                direct.tetraform$quad(x, y, z, u, v, color, light, facing, sprite, block, fluid, cx, cy, cz);
+                direct.tetraform$quad(x, y, z, u, v, color, light, smooth ? ao : null, lights, facing, sprite, block, fluid, cx, cy, cz);
                 return;
             }
-            for (int i = 0; i < 4; i++) vc.addVertex(x[i], y[i], z[i], color, u[i], v[i], 0, light, nx, ny, nz);
+            for (int i = 0; i < 4; i++) vc.addVertex(x[i], y[i], z[i], smooth ? Baked4.shade(color, ao[i]) : color, u[i], v[i], 0, smooth ? lights[i] : light, nx, ny, nz);
         }
 
         private static void swap(float[] a) {
@@ -151,6 +247,7 @@ public final class SliceMesher {
             override = null;
             flat = IrisCompat.unshaded();
             quads = 0;
+            smoothLight = Minecraft.getInstance().options.ambientOcclusion().get();
             int sy = oy >> 4;
             line.set(p.frame(), p.depth());
             double lo = oz - p.offZ();
@@ -166,6 +263,11 @@ public final class SliceMesher {
                 float u0 = (float) (line.u0[i] - lo), u1 = (float) (line.u1[i] - lo);
                 float t0 = line.across(i, line.u0[i]), t1 = line.across(i, line.u1[i]);
                 cz = Mth.clamp((int) Math.floor((u0 + u1) * 0.5f), 0, 15);
+                z0 = Mth.clamp((float) (line.c * line.u0[i] - line.s * line.depth - pz), 0f, 1f);
+                z1 = Mth.clamp((float) (line.c * line.u1[i] - line.s * line.depth - pz), 0f, 1f);
+                w0 = Mth.clamp((float) (line.s * line.u0[i] + line.c * line.depth - pw), 0f, 1f);
+                w1 = Mth.clamp((float) (line.s * line.u1[i] + line.c * line.depth - pw), 0f, 1f);
+                if (smoothLight) ends();
                 for (int k = 0; k < panel.length; k++) {
                     long r = panel[k];
                     int kind = (int) (r >>> Panels4.KIND_SHIFT) & 3;
@@ -175,15 +277,29 @@ public final class SliceMesher {
                     cy = by;
                     if (kind == Panels4.KIND_FACE) {
                         int d = (int) (r >>> Panels4.DIR_SHIFT) & 7;
+                        boolean uneven = (r >>> Panels4.LIGHT_SHIFT & 1) != 0;
+                        if (uneven) k++;
                         // z and w sides show only where the line comes in or goes out through them
                         if (d >= 4 && d - 4 != line.in[i] && d - 4 != line.out[i]) continue;
                         Baked4 b = Baked4.get((int) (r >>> Panels4.STATE_SHIFT) & 0xFFFFF);
                         block = b.state;
-                        face(b, d, bx, by, ox, oy, pz, pw, light, u0, u1, t0, t1, d - 4 == line.in[i], mirrored);
+                        shades = (int) (r >>> Panels4.SHADE_SHIFT) & 0xFFFF;
+                        boolean soft = smoothLight && (uneven || shades != 0);
+                        if (soft) cornerLight = uneven ? panel[k] : Panels4.evenLight((int) (r >>> Panels4.SKY_SHIFT) & 15, (int) (r >>> Panels4.BLOCK_SHIFT) & 15);
+                        face(b, d, bx, by, ox, oy, pz, pw, light, soft, u0, u1, t0, t1, d - 4 == line.in[i], mirrored);
                     } else if (kind == Panels4.KIND_MODEL) {
+                        boolean sides = (r >>> Panels4.SIDES_SHIFT & 1) != 0, uneven = (r >>> Panels4.LIGHT_SHIFT & 1) != 0;
+                        if (sides) {
+                            this.panel = panel;
+                            sidesAt = k + 1;
+                            sidesLight = uneven ? k + 3 : 0;
+                            k += uneven ? 10 : 2;
+                            if (!uneven) cornerLight = Panels4.evenLight((int) (r >>> Panels4.SKY_SHIFT) & 15, (int) (r >>> Panels4.BLOCK_SHIFT) & 15);
+                        }
+                        if ((r >>> (alongZ ? Panels4.ONLY_W_SHIFT : Panels4.ONLY_Z_SHIFT) & 1) != 0) continue;
                         Baked4 b = Baked4.get((int) (r >>> Panels4.STATE_SHIFT) & 0xFFFFF);
                         block = b.state;
-                        model(b, (int) (r >>> Panels4.MASK_SHIFT) & 0xFF, bx, by, ox, oy, pz, pw, light, u0, u1, alongZ, mirrored);
+                        model(b, (int) (r >>> Panels4.MASK_SHIFT) & 0xFF, bx, by, ox, oy, pz, pw, light, sides, u0, u1, alongZ, mirrored);
                     } else if (kind == Panels4.KIND_FLUID) {
                         block = net.minecraft.world.level.block.Block.stateById((int) (r >>> Panels4.STATE_SHIFT) & 0xFFFFF);
                         fluid = true;
@@ -196,6 +312,7 @@ public final class SliceMesher {
                 }
             }
             this.ctx = null;
+            this.panel = null;
             vc = null;
             direct = null;
             return quads;
@@ -213,9 +330,11 @@ public final class SliceMesher {
          * One side of a whole block. Sides along x and y are cut to the piece [u0, u1] and show the matching part of
          * the texture; a z or w side is a full upright square standing where the line crosses it.
          */
-        private void face(Baked4 b, int d, int bx, int by, int ox, int oy, int pz, int pw, int light, float u0, float u1, float t0, float t1,
+        private void face(Baked4 b0, int d, int bx, int by, int ox, int oy, int pz, int pw, int light, boolean soft, float u0, float u1, float t0, float t1,
                           boolean entry, boolean mirrored) {
             Direction d3 = Panels4.to3(d);
+            // a block that points along z has its ends on the z sides and plain sides towards W; along W, the other way round
+            Baked4 b = b0.cut && (d < 4 ? b0.turned == line.alongZ() : b0.turned == d < 6) ? b0.across() : b0;
             Baked4.Quad[] qs = b.variants[variant(b, ox + bx, oy + by, pz, pw)].faces[d3.ordinal()];
             if (d < 4) {
                 float ua = mirrored ? u1 : u0, ub = mirrored ? u0 : u1, ta = mirrored ? t1 : t0, tb = mirrored ? t0 : t1;
@@ -227,13 +346,17 @@ public final class SliceMesher {
                         z[i] = ua + (ub - ua) * mz;
                         u[i] = q.u0[i] + q.du[i] * t;
                         v[i] = q.v0[i] + q.dv[i] * t;
+                        if (soft) along(i, (d < 2 ? q.y[i] : q.x[i]) > 0.5f ? 1 : 0, mz > 0.5f == mirrored ? 0 : 1);
                     }
+                    smooth = soft && q.emission == 0;
                     int facing = d == 0 ? 3 : d == 1 ? 0 : d == 2 ? 4 : 1;
                     quad(q.layer, q.sprite, flat ? q.plain : q.color, glowing(light, q.emission), facing, q.nx, q.ny, 0, mirrored);
                 }
+                smooth = false;
                 return;
             }
             float at = entry ? u0 : u1;
+            int hidden = (int) ((d < 6 ? entry ? w0 : w1 : entry ? z0 : z1) * 256 + 0.5f);
             // north-type models face -z': that is outward where the line comes in, and must be turned over where it leaves
             boolean over = (d3 == Direction.NORTH) != entry;
             for (Baked4.Quad q : qs) {
@@ -243,9 +366,12 @@ public final class SliceMesher {
                     z[i] = at;
                     u[i] = q.u[i];
                     v[i] = q.v[i];
+                    if (soft) across(i, (q.x[i] > 0.5f ? 1 : 0) | (q.y[i] > 0.5f ? 2 : 0), hidden);
                 }
+                smooth = soft && q.emission == 0;
                 quad(q.layer, q.sprite, flat ? q.plain : q.color, glowing(light, q.emission), entry ? 5 : 2, 0, 0, entry ? -1 : 1, over);
             }
+            smooth = false;
         }
 
         private static int glowing(int light, int emission) {
@@ -256,8 +382,10 @@ public final class SliceMesher {
          * Any other shape (plants, torches, slabs, stairs...) with its real vanilla model: x and y unchanged, model z
          * spread over the piece of line that crosses the block's z-w square.
          */
-        private void model(Baked4 b, int hidden, int bx, int by, int ox, int oy, int pz, int pw, int light, float u0, float u1, boolean alongZ, boolean mirrored) {
+        private void model(Baked4 b, int hidden, int bx, int by, int ox, int oy, int pz, int pw, int light, boolean sides, float u0, float u1, boolean alongZ, boolean mirrored) {
+            if (b.cut && b.turned == alongZ) b = b.across();
             float ua = mirrored ? u1 : u0, len = mirrored ? u0 - u1 : u1 - u0;
+            float za = mirrored ? z1 : z0, zl = mirrored ? z0 - z1 : z1 - z0, wa = mirrored ? w1 : w0, wl = mirrored ? w0 - w1 : w1 - w0;
             float px = bx, py = by;
             if (b.offset) {
                 var o = b.state.getOffset(BlockShapes4.offsetPos(ox + bx, oy + by, pz, pw));
@@ -281,12 +409,25 @@ public final class SliceMesher {
                     if ((hidden >> d4 & 1) != 0) continue;
                 }
                 for (Baked4.Quad q : qs) {
+                    int d4 = q.flat == null || !sides ? 0 : switch (q.flat) {
+                        case WEST -> 0;
+                        case EAST -> 1;
+                        case DOWN -> 2;
+                        case UP -> 3;
+                        case NORTH -> alongZ ? 4 : 6;
+                        case SOUTH -> alongZ ? 5 : 7;
+                    };
+                    smooth = sides && smoothLight && q.flat != null && q.emission == 0 && side(d4);
                     for (int i = 0; i < 4; i++) {
                         x[i] = px + q.x[i];
                         y[i] = py + q.y[i];
                         z[i] = ua + q.z[i] * len;
                         u[i] = q.u[i];
                         v[i] = q.v[i];
+                        if (!smooth) continue;
+                        float qx = Mth.clamp(q.x[i], 0f, 1f), qy = Mth.clamp(q.y[i], 0f, 1f), mz = Mth.clamp(q.z[i], 0f, 1f), fz = za + zl * mz, fw = wa + wl * mz;
+                        if (d4 < 4) sample(i, d4 < 2 ? qy : qx, fz, fw);
+                        else sample(i, qx, qy, d4 < 6 ? fw : fz);
                     }
                     float nz = mirrored ? -q.nz : q.nz;
                     int facing = q.flat == null ? 6 : switch (q.flat) {
@@ -298,6 +439,7 @@ public final class SliceMesher {
                         case NORTH -> mirrored ? 2 : 5;
                     };
                     quad(q.layer, q.sprite, flat ? q.plain : q.color, glowing(light, q.emission), facing, q.nx, q.ny, nz, mirrored);
+                    smooth = false;
                 }
             }
         }

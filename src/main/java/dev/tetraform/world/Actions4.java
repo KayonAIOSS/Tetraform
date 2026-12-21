@@ -68,7 +68,10 @@ public final class Actions4 {
         Aim4 prev = USING.get();
         USING.set(a);
         try {
-            Access4.inSlice(w, a.pos().w() + 0.5, run);
+            Access4.run(AlongW.slice(w, a.pos(), w.getBlock(a.pos())), () -> {
+                run.run();
+                return null;
+            });
         } finally {
             if (prev == null) USING.remove();
             else USING.set(prev);
@@ -78,6 +81,13 @@ public final class Actions4 {
     /** The block meant by the packet being handled, or null outside {@link #at}. */
     public static Aim4 current() {
         return USING.get();
+    }
+
+    /** The hit as vanilla would report it in the slice that is running. */
+    public static BlockHitResult hit(ServerPlayer p) {
+        Aim4 a = USING.get();
+        Access4.Mapper m = Access4.serverContext(p.level());
+        return m != null && !Double.isNaN(m.sideways()) ? a.sideways() : a.inLayer();
     }
 
     /** Command blocks are the 4D world's own; their screen is filled from here. */
@@ -120,7 +130,10 @@ public final class Actions4 {
         ServerWorld4 w = world(p);
         PlayerState4 st = w == null ? null : ServerWorld4.state(p);
         if (st == null || st.breaking == null) r.run();
-        else Access4.inSlice(w, st.breaking.w() + 0.5, r);
+        else Access4.run(AlongW.slice(w, st.breaking, w.getBlock(st.breaking)), () -> {
+            r.run();
+            return null;
+        });
     }
 
     // ------------------------------------------------------------------ using an item on a block

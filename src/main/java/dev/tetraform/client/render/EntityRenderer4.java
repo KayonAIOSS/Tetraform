@@ -3,9 +3,11 @@ package dev.tetraform.client.render;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.tetraform.client.ClientState4;
+import dev.tetraform.client.MovingBlocks4;
 import dev.tetraform.client.Space4;
 import dev.tetraform.math.BlockPos4;
 import dev.tetraform.world.BlockShapes4;
+import dev.tetraform.world.Pistons4;
 import dev.tetraform.world.View4;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.rendertype.RenderType;
@@ -14,7 +16,11 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.piston.PistonBaseBlock;
+import net.minecraft.world.level.block.piston.PistonHeadBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.PistonType;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
@@ -41,6 +47,7 @@ public final class EntityRenderer4 {
         View4 view = ClientState4.view();
         outline(event, view, cam);
         cracks(event, view, cam);
+        moving(event, view, cam);
     }
 
     /** A block's outline shape as the boxes it is drawn as. */
@@ -50,7 +57,7 @@ public final class EntityRenderer4 {
         List<AABB> out = new ArrayList<>();
         if (r[1] - r[0] < 1.0E-7) return out;
         VoxelShape shape = s.getShape(EmptyBlockGetter.INSTANCE, BlockShapes4.offsetPos(p.x(), p.y(), p.z(), p.w()), CollisionContext.of(Minecraft.getInstance().player));
-        v.place(shape.isEmpty() ? Shapes.block() : shape, p.x(), p.y(), r[0], r[1], out);
+        v.place(shape.isEmpty() ? Shapes.block() : v.seenShape(s, shape), p.x(), p.y(), r[0], r[1], out);
         return out;
     }
 
@@ -70,6 +77,48 @@ public final class EntityRenderer4 {
         float width = Minecraft.getInstance().gameRenderer.gameRenderState().windowRenderState.appropriateLineWidth;
         event.getSubmitNodeCollector().submitShapeOutline(ps, shape, RenderTypes.linesTranslucent(), 0x66000000, width > 0 ? width : 2.5f, false);
         ps.popPose();
+    }
+
+    /** Blocks on their way with a piston (vanilla's PistonHeadRenderer). */
+    private static void moving(SubmitCustomGeometryEvent event, View4 v, Vec3 cam) {
+        if (MovingBlocks4.ALL.isEmpty()) return;
+        float pt = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        for (MovingBlocks4.Moving m : MovingBlocks4.ALL) {
+            float progress = m.progress(pt);
+            double[] at = m.at(m.offset(progress));
+            BlockPos4 p = m.pos;
+            var level = ClientState4.LEVEL;
+            int light = LightCoordsUtil.pack(level.blockLight(p.x(), p.y(), p.z(), p.w()), level.skyLight(p.x(), p.y(), p.z(), p.w()));
+            if (m.state.getBlock() instanceof PistonHeadBlock) {
+                block(event, v, cam, m.state.setValue(PistonHeadBlock.SHORT, m.extending == progress <= 0.5f), at, light);
+            } else if (m.source && !m.extending) {
+                BlockState head = Pistons4.pushing(m.state, false, true).setValue(PistonHeadBlock.SHORT, progress >= 0.5f)
+                        .setValue(PistonHeadBlock.TYPE, m.state.is(Blocks.STICKY_PISTON) ? PistonType.STICKY : PistonType.DEFAULT);
+                block(event, v, cam, head, at, light);
+                block(event, v, cam, m.state.setValue(PistonBaseBlock.EXTENDED, true), m.at(0), light);
+            } else {
+                block(event, v, cam, m.state, at, light);
+            }
+        }
+    }
+
+    private static void block(SubmitCustomGeometryEvent event, View4 v, Vec3 cam, BlockState s, double[] at, int light) {
+        double[] r = new double[2];
+        v.rangeAt(at[2], at[3], r);
+        if (r[1] - r[0] < 1.0E-6) return;
+        Baked4 b = Baked4.get(s);
+        if (b.variants == null) return;
+        Baked4 model = b.cut && b.turned == v.alongZ ? b.across() : b;
+        double x0 = at[0] + v.offX - cam.x, y0 = at[1] - cam.y, z0 = (v.mirrored ? r[1] : r[0]) + v.offZ - cam.z, len = v.mirrored ? r[0] - r[1] : r[1] - r[0];
+        event.getSubmitNodeCollector().submitCustomGeometry(event.getPoseStack(), RenderTypes.cutoutMovingBlock(), (pose, buf) -> {
+            for (Baked4.Quad[] face : model.variants[0].faces) for (Baked4.Quad q : face) {
+                for (int k = 0; k < 4; k++) {
+                    int i = v.mirrored ? 3 - k : k;
+                    buf.addVertex(pose, (float) (x0 + q.x[i]), (float) (y0 + q.y[i]), (float) (z0 + q.z[i] * len)).setColor(q.color).setUv(q.u[i], q.v[i])
+                            .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(pose, q.nx, q.ny, v.mirrored ? -q.nz : q.nz);
+                }
+            }
+        });
     }
 
     private static void cracks(SubmitCustomGeometryEvent event, View4 v, Vec3 cam) {

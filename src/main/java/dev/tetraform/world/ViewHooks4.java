@@ -114,7 +114,7 @@ public final class ViewHooks4 {
                 if (v.level.getBlock(q) != c.state) return;
                 VoxelShape sh = c.state.getEntityInsideCollisionShape(p.level(), bp, p);
                 parts.clear();
-                if (!sh.isEmpty()) v.place(sh, q.x(), q.y(), c.u0, c.u1, parts);
+                if (!sh.isEmpty()) v.place(v.seenShape(c.state, sh), q.x(), q.y(), c.u0, c.u1, parts);
                 boolean block = parts.stream().anyMatch(b -> b.intersects(body));
                 var fluid = c.state.getFluidState();
                 boolean wet = !fluid.isEmpty() && body.minY < q.y() + fluid.getHeight(p.level(), bp);

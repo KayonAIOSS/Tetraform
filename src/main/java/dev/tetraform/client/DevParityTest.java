@@ -74,7 +74,39 @@ final class DevParityTest {
         return s;
     }
 
-    private record Case(String kind, int seed, BlockPos at, int w) {}
+    private static BlockState[] pistonParts(RandomSource r) {
+        BlockState[] s = new BlockState[SIZE * SIZE * HIGH];
+        for (int i = 0; i < s.length; i++) {
+            float f = r.nextFloat();
+            s[i] = f < 0.5f ? null : f < 0.58f ? Blocks.STONE.defaultBlockState() : f < 0.66f ? Blocks.PISTON.defaultBlockState().setValue(BlockStateProperties.FACING, Direction.getRandom(r))
+                    : f < 0.76f ? Blocks.STICKY_PISTON.defaultBlockState().setValue(BlockStateProperties.FACING, Direction.getRandom(r))
+                    : f < 0.82f ? Blocks.SLIME_BLOCK.defaultBlockState() : f < 0.85f ? Blocks.HONEY_BLOCK.defaultBlockState()
+                    : f < 0.87f ? Blocks.REDSTONE_BLOCK.defaultBlockState() : f < 0.93f ? Blocks.LEVER.defaultBlockState().setValue(LeverBlock.FACE, AttachFace.FLOOR).setValue(LeverBlock.FACING, side(r))
+                    : f < 0.96f ? Blocks.REDSTONE_LAMP.defaultBlockState() : Blocks.GLAZED_TERRACOTTA.pick(net.minecraft.world.item.DyeColor.RED).defaultBlockState();
+        }
+        return s;
+    }
+
+    /** {@code turned}: the machine is built with W in the place of z, and has to work just like the flat one. */
+    private record Case(String kind, int seed, BlockPos at, int w, boolean turned) {
+        BlockPos4 cell(BlockPos p, int across) {
+            return turned ? new BlockPos4(p.getX(), p.getY(), at.getZ() + across, w + p.getZ() - at.getZ()) : new BlockPos4(p.getX(), p.getY(), p.getZ(), w + across);
+        }
+
+        BlockPos4 cell(BlockPos p) {
+            return cell(p, 0);
+        }
+
+        BlockState state(BlockState s) {
+            return turned ? dev.tetraform.world.AlongW.placed(s) : s;
+        }
+
+        boolean same(BlockState a, BlockState b) {
+            // the arms of dust say what is along z, whichever way the rest lies
+            if (turned && a.is(Blocks.REDSTONE_WIRE) && b.is(Blocks.REDSTONE_WIRE)) return a.getValue(BlockStateProperties.POWER).equals(b.getValue(BlockStateProperties.POWER));
+            return state(a) == b;
+        }
+    }
 
     private static final List<Case> CASES = new ArrayList<>();
     private static int same, different, unsettled;
@@ -83,18 +115,18 @@ final class DevParityTest {
     private static void build(ServerLevel l, ServerWorld4 w4, Case c) {
         RandomSource r = RandomSource.create(c.seed);
         boolean fluid = c.kind.startsWith("fluid");
-        BlockState[] parts = fluid ? fluidParts(r) : redstoneParts(r);
-        BlockState air = Blocks.AIR.defaultBlockState(), glass = Blocks.GLASS.defaultBlockState();
+        BlockState[] parts = fluid ? fluidParts(r) : c.kind.startsWith("piston") ? pistonParts(r) : redstoneParts(r);
+        BlockState air = Blocks.AIR.defaultBlockState(), glass = (c.kind.startsWith("piston") ? Blocks.BARRIER : Blocks.GLASS).defaultBlockState();
         int quiet = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SKIP_ON_PLACE;
         for (int y = -1; y <= HIGH; y++) for (int z = -1; z <= SIZE; z++) for (int x = -1; x <= SIZE; x++) {
             boolean wall = y < 0 || x < 0 || z < 0 || x == SIZE || z == SIZE;
             BlockPos p = c.at.offset(x, y, z);
             l.setBlock(p, wall ? glass : air, quiet);
-            w4.setBlock(new BlockPos4(p.getX(), p.getY(), p.getZ(), c.w), wall ? glass : air, quiet);
-            for (int d = -1; d <= 1; d += 2) w4.setBlock(new BlockPos4(p.getX(), p.getY(), p.getZ(), c.w + d), glass, quiet);
+            w4.setBlock(c.cell(p), wall ? glass : air, quiet);
+            for (int d = -1; d <= 1; d += 2) w4.setBlock(c.cell(p, d), glass, quiet);
         }
         BiFunction<BlockPos, BlockState, Boolean> put = (p, s) -> {
-            boolean a = l.setBlock(p, s, 3), b = w4.setBlock(new BlockPos4(p.getX(), p.getY(), p.getZ(), c.w), s, 3);
+            boolean a = l.setBlock(p, s, 3), b = w4.setBlock(c.cell(p), c.state(s), 3);
             return a && b;
         };
         for (int y = 0; y < HIGH; y++) for (int z = 0; z < SIZE; z++) for (int x = 0; x < SIZE; x++) {
@@ -106,7 +138,7 @@ final class DevParityTest {
             // a player's placement looks at the signals around; raw blocks have to be told to
             for (BlockPos q : BlockPos.betweenClosed(c.at, c.at.offset(SIZE - 1, HIGH - 1, SIZE - 1))) {
                 l.neighborChanged(q.immutable(), Blocks.AIR, null);
-                w4.behaviors().signalAt(new BlockPos4(q.getX(), q.getY(), q.getZ(), c.w), Blocks.AIR);
+                w4.behaviors().signalAt(c.cell(q), Blocks.AIR);
             }
             pull(l, w4, c, r);
             return;
@@ -125,10 +157,13 @@ final class DevParityTest {
     private static void pull(ServerLevel l, ServerWorld4 w4, Case c, RandomSource r) {
         for (BlockPos q : BlockPos.betweenClosed(c.at, c.at.offset(SIZE - 1, HIGH - 1, SIZE - 1))) {
             BlockPos p = q.immutable();
-            BlockState a = l.getBlockState(p), b = w4.getBlock(new BlockPos4(p.getX(), p.getY(), p.getZ(), c.w));
+            BlockState a = l.getBlockState(p), b = w4.getBlock(c.cell(p));
             if (!(a.getBlock() instanceof LeverBlock lever) || !r.nextBoolean()) continue;
             lever.pull(a, l, p, null);
-            if (b.getBlock() instanceof LeverBlock) dev.tetraform.world.Access4.inSlice(w4, c.w + 0.5, () -> lever.pull(b, l, p, null));
+            if (b.getBlock() instanceof LeverBlock) dev.tetraform.world.Access4.run(dev.tetraform.world.AlongW.slice(w4, c.cell(p), b), () -> {
+                lever.pull(b, l, dev.tetraform.world.AlongW.pos(c.cell(p), b), null);
+                return null;
+            });
         }
     }
 
@@ -148,19 +183,16 @@ final class DevParityTest {
     }
 
     private static void compare(ServerLevel l, ServerWorld4 w4, Case c) {
-        if (MOVING.contains(c)) {
-            unsettled++;
-            return;
-        }
+        if (MOVING.contains(c)) unsettled++;
         int bad = 0;
         StringBuilder sb = new StringBuilder();
         for (int y = 0; y < HIGH; y++) for (int z = 0; z < SIZE; z++) for (int x = 0; x < SIZE; x++) {
             BlockPos p = c.at.offset(x, y, z);
-            BlockState a = l.getBlockState(p), b = w4.getBlock(new BlockPos4(p.getX(), p.getY(), p.getZ(), c.w));
-            if (a == b) continue;
+            BlockState a = l.getBlockState(p), b = w4.getBlock(c.cell(p));
+            if (c.same(a, b)) continue;
             if (++bad == 1 && different < 6 && !c.kind.startsWith("fluid")) for (Direction d : Direction.values()) {
                 BlockPos q = p.relative(d);
-                sb.append(" {").append(d).append(' ').append(shortly(l.getBlockState(q))).append(" | ").append(shortly(w4.getBlock(new BlockPos4(q.getX(), q.getY(), q.getZ(), c.w)))).append('}');
+                sb.append(" {").append(d).append(' ').append(shortly(l.getBlockState(q))).append(" | ").append(shortly(w4.getBlock(c.cell(q)))).append('}');
             }
             if (bad <= 6 && different < 6) sb.append(" [").append(x).append(' ').append(y).append(' ').append(z).append(": 3D ").append(shortly(a)).append(" 4D ").append(shortly(b)).append(']');
         }
@@ -177,7 +209,7 @@ final class DevParityTest {
         for (int y = HIGH; y >= -1; y--) for (int z = -1; z <= SIZE; z++) for (int x = -1; x <= SIZE; x++) {
             BlockPos p = c.at.offset(x, y, z);
             l.setBlock(p, air, quiet);
-            for (int d = -1; d <= 1; d++) w4.setBlock(new BlockPos4(p.getX(), p.getY(), p.getZ(), c.w + d), air, quiet);
+            for (int d = -1; d <= 1; d++) w4.setBlock(c.cell(p, d), air, quiet);
         }
     }
 
@@ -188,10 +220,10 @@ final class DevParityTest {
             DevSelfTest.cmd("tp @s 40 170 40 0.5");
         });
         String[][] rounds = {{"fluid-water", "160"}, {"fluid-lava", "420"}, {"fluid-mixed", "420"}, {"redstone", "80"}, {"fluid-water", "160"}, {"redstone", "80"}, {"redstone", "80"}};
-        if ("redstone".equals(System.getProperty("tetraform.selftest.mode"))) rounds = new String[][]{{"redstone", "80"}, {"redstone", "80"}};
+        if ("redstone".equals(System.getProperty("tetraform.selftest.mode"))) rounds = new String[][]{{"redstone", "80"}, {"redstone-w", "80"}, {"piston", "80"}, {"piston-w", "80"}, {"redstone", "80"}, {"redstone-w", "80"}, {"piston", "80"}, {"piston-w", "80"}};
         for (int round = 0; round < rounds.length; round++) {
             String kind = rounds[round][0];
-            int wait = Integer.parseInt(rounds[round][1]), base = 1000 * (round + 1);
+            int wait = Integer.parseInt(rounds[round][1]), base = 1000 * (round / 2 + 1);
             DevSelfTest.step(round == 0 ? 400 : 20, () -> DevSelfTest.server(l -> {
                 ServerWorld4 w4 = ServerWorld4.get(l);
                 boolean ready = true;
@@ -201,10 +233,10 @@ final class DevParityTest {
                 CASES.clear();
                 EARLIER.clear();
                 MOVING.clear();
-                for (int i = 0; i < 16; i++) CASES.add(new Case(kind, base + i, new BlockPos(8 + (i % 4) * 15, 200, 8 + (i / 4) * 15), 0));
+                for (int i = 0; i < 16; i++) CASES.add(new Case(kind, base + i, new BlockPos(8 + (i % 4) * 15, 200, 8 + (i / 4) * 15), 0, kind.endsWith("-w")));
                 for (Case c : CASES) build(l, w4, c);
             }));
-            if (kind.equals("redstone")) for (int k = 0; k < 2; k++) DevSelfTest.step(15, () -> DevSelfTest.server(l -> {
+            if (!kind.startsWith("fluid")) for (int k = 0; k < 2; k++) DevSelfTest.step(15, () -> DevSelfTest.server(l -> {
                 RandomSource r = RandomSource.create(base);
                 for (Case c : CASES) pull(l, ServerWorld4.get(l), c, r);
             }));
@@ -213,7 +245,7 @@ final class DevParityTest {
                 ServerWorld4 w4 = ServerWorld4.get(l);
                 for (Case c : CASES) compare(l, w4, c);
                 for (Case c : CASES) clear(l, w4, c);
-                DevSelfTest.log((different == 0 ? "PASS" : "FAIL") + " parity " + kind + ": " + same + " identical, " + different + " different, " + unsettled + " never settle");
+                DevSelfTest.log((different == 0 ? "PASS" : "FAIL") + " parity " + kind + ": " + same + " identical, " + different + " different (" + unsettled + " of them still moving when compared)");
             }));
         }
         DevSelfTest.step(40, () -> DevSelfTest.cmd("gamerule random_tick_speed 3"));

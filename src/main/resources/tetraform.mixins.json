@@ -43,7 +43,16 @@
     "Knockback4Mixin",
     "Sleep4Mixin",
     "ServerSend4Mixin",
-    "ServerPlayerTick4Mixin"
+    "ServerPlayerTick4Mixin",
+    "BlockAlongWMixin",
+    "BlockShapes4Mixin",
+    "NeighbourShapes4Mixin",
+    "PistonBase4Mixin",
+    "PistonMoving4Mixin",
+    "PistonMovingAccessor",
+    "BlockItemAlongWMixin",
+    "Wire4Mixin",
+    "PlayerListNear4Mixin"
   ],
   "client": [
     "ClientInputAccessor",

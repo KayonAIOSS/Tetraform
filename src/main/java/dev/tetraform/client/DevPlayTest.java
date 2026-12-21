@@ -642,13 +642,252 @@ final class DevPlayTest {
         DevSelfTest.server(l -> {
             BlockPos4 p = pos(dx, dy, dz, dw);
             BlockState s = world().getBlock(p);
-            if (s.getBlock() instanceof net.minecraft.world.level.block.LeverBlock lv) dev.tetraform.world.Access4.inSlice(world(), p.w() + 0.5, () -> lv.pull(s, l, new net.minecraft.core.BlockPos(p.x(), p.y(), p.z()), null));
+            if (s.getBlock() instanceof net.minecraft.world.level.block.LeverBlock lv) dev.tetraform.world.Access4.run(dev.tetraform.world.AlongW.slice(world(), p, s), () -> {
+                lv.pull(s, l, dev.tetraform.world.AlongW.pos(p, s), null);
+                return null;
+            });
         });
     }
 
     private static boolean buttonDown() {
         BlockState b = server(seen);
         return b.is(Blocks.STONE_BUTTON) && b.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.POWERED);
+    }
+
+    private static boolean has(BlockPos4 p, String... parts) {
+        String a = name(server(p)), b = name(client(p));
+        for (String q : parts) if (!a.contains(q) || !b.contains(q)) return false;
+        return true;
+    }
+
+    private static String both(BlockPos4 p) {
+        return name(server(p)) + (server(p) == client(p) ? "" : " but client has " + name(client(p)));
+    }
+
+    private static float before, vanilla, hit;
+    private static int spot;
+
+    /** A creeper lit beside the player, in the player's layer and one layer over: it blows up and hurts. */
+    private static void creeper() {
+        // vanilla's blast at this distance would kill: give the test player room
+        step(1, () -> cmd("attribute @s max_health base set 100"));
+        for (int k = 0; k < 3; k++) {
+            double dw = k == 1 ? 1 : 0;
+            int spotK = k == 2 ? 1 : 0;
+            step(1, () -> {
+                clear();
+                cmd("effect give @s instant_health 1 20");
+                cmd("gamemode survival");
+                cmd("difficulty normal");
+                cmd("effect clear @s");
+                cmd("kill @e[type=creeper]");
+                stand(0, 0, 0);
+            });
+            step(5, () -> {
+                spot = spotK;
+                if (spot == 1) cmd("tp @s " + (x + 0.49) + " " + Y + " " + (z + 0.55) + " " + (w + 0.5) + " 0 20 0");
+                cmd("summon creeper " + (x + 2.5) + " " + Y + " " + (z + 0.5 - 3 * spot) + " " + (w + 0.5 + dw) + " {NoAI:1b}");
+            });
+            step(5, () -> DevSelfTest.server(l -> {
+                sp().getFoodData().setFoodLevel(10); // no healing while we look
+                before = sp().getHealth();
+                if (one(net.minecraft.world.entity.EntityTypes.CREEPER) instanceof net.minecraft.world.entity.monster.Creeper c) {
+                    // what vanilla would do to someone in the creeper's own layer
+                    float[] seen = new float[1];
+                    dev.tetraform.world.Access4.inSlice(world(), dev.tetraform.world.W4.get(c), () -> seen[0] = net.minecraft.world.level.ServerExplosion.getSeenPercent(c.position(), sp()));
+                    double d = Math.sqrt(sp().distanceToSqr(c.position())) / 6, pow = (1 - d) * seen[0];
+                    // Tetraform's own setting scales creeper damage everywhere, 4D or not
+                    vanilla = (float) (((pow * pow + pow) / 2 * 7 * 6 + 1) * dev.tetraform.Config4.CREEPER_DAMAGE.get());
+                    float ours = dev.tetraform.world.Blast4.exposure(world(), new dev.tetraform.math.Vec4(c.getX(), c.getY(), c.getZ(), dev.tetraform.world.W4.get(c)), sp(), dev.tetraform.world.W4.get(sp()));
+                    check("4D exposure matches vanilla's in the same layer" + (spot == 0 ? "" : " (off-centre)"), dw != 0 || Math.abs(ours - seen[0]) < 1.0E-4, ours + " not " + seen[0]);
+                    DevSelfTest.log("vanilla in the creeper's layer: exposure " + seen[0] + ", damage " + vanilla + "; armor " + sp().getArmorValue() + " toughness " + sp().getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.ARMOR_TOUGHNESS) + " effects " + sp().getActiveEffects() + " items " + java.util.Arrays.stream(net.minecraft.world.entity.EquipmentSlot.values()).map(q -> sp().getItemBySlot(q).toString()).toList());
+                    c.ignite();
+                }
+            }));
+            step(1, () -> hit = 0);
+            for (int i = 0; i < 50; i++) step(1, () -> DevSelfTest.server(l -> {
+                if (hit == 0 && sp().getHealth() < before) {
+                    hit = before - sp().getHealth();
+                    DevSelfTest.log("damage " + hit);
+                }
+            }));
+            step(1, () -> {
+                check("creeper " + dw + " layers over blew up", one(net.minecraft.world.entity.EntityTypes.CREEPER) == null, "still there");
+                check("creeper " + dw + " layers over hurt", hit > 0, before + " -> " + mc().player.getHealth());
+                if (dw == 0) check("creeper in the player's layer hurts as in vanilla (times creeperDamage)" + (spot == 0 ? "" : " (off-centre)"), Math.abs(hit - vanilla) < 0.01, hit + " not " + vanilla);
+                cmd("effect give @s saturation 1 20");
+                if (dw == 1) {
+                    check("a layer over hurts less than in the own layer", hit < vanilla, hit + " vs " + vanilla);
+                }
+                cmd("effect give @s instant_health 1 5");
+            });
+            step(20, () -> {});
+        }
+        step(1, () -> cmd("attribute @s max_health base set 20"));
+    }
+
+    /** Pistons, repeaters and the rest pointing along W, forwards and backwards. */
+    private static void alongW() {
+        step(1, () -> cmd("gamemode creative"));
+        // placed by hand, looking along +W and -W
+        for (int zw : new int[]{90, 270}) for (String b : new String[]{"piston", "sticky_piston", "repeater", "comparator", "observer", "dispenser", "dropper"}) {
+            step(2, () -> {
+                clear();
+                hold("minecraft:" + b);
+                stand(0, 25, zw);
+                set(0, 1, 0, zw == 90 ? 3 : -3, "stone");
+                set(0, 0, 0, zw == 90 ? 3 : -3, "stone");
+            });
+            step(12, () -> {
+                seen = aimed() == null ? pos(0, 0, 0, 0) : beside();
+                click(mc().options.keyUse);
+            });
+            // observers watch where you look, repeaters lead there from their input, the rest faces you
+            String face = b.equals("observer") == (zw == 90) ? "facing=south" : "facing=north";
+            step(6, () -> check(b + " placed looking along " + (zw == 90 ? "+W" : "-W"), has(seen, b, face, "along_w=1"), both(seen) + " at " + seen));
+        }
+        for (int dir : new int[]{1, -1}) {
+            String f = dir > 0 ? "south" : "north", back = dir > 0 ? "north" : "south", way = dir > 0 ? " +W" : " -W";
+            step(2, () -> {
+                clear();
+                stand(0, 40, 90);
+                // a sticky piston pushes two blocks and takes one back
+                set(-3, 0, 1, 0, "sticky_piston[facing=" + f + ",along_w=1]");
+                set(-3, 0, 1, dir, "diamond_block");
+                set(-3, 0, 1, 2 * dir, "gold_block");
+                set(-3, 1, 1, 0, "redstone_block");
+            });
+            step(8, () -> {
+                check("piston pushes" + way, has(pos(-3, 0, 1, dir), "piston_head", "along_w=1", f) && has(pos(-3, 0, 1, 2 * dir), "diamond") && has(pos(-3, 0, 1, 3 * dir), "gold"),
+                        both(pos(-3, 0, 1, dir)) + ", " + both(pos(-3, 0, 1, 2 * dir)) + ", " + both(pos(-3, 0, 1, 3 * dir)));
+                set(-3, 1, 1, 0, "air");
+            });
+            step(8, () -> check("piston pulls" + way, has(pos(-3, 0, 1, dir), "diamond") && has(pos(-3, 0, 1, 2 * dir), "air") && has(pos(-3, 0, 1, 0), "extended=false"),
+                    both(pos(-3, 0, 1, 0)) + ", " + both(pos(-3, 0, 1, dir)) + ", " + both(pos(-3, 0, 1, 2 * dir))));
+            // slime holds on along all four axes
+            step(1, () -> {
+                set(3, 0, 1, 0, "piston[facing=" + f + ",along_w=1]");
+                set(3, 0, 1, dir, "slime_block");
+                set(3, 0, 2, dir, "iron_block");
+                set(4, 0, 1, dir, "emerald_block");
+                set(3, 1, 1, 0, "redstone_block");
+                set(3, 0, -3, 0, "sticky_piston[facing=east]");
+                set(4, 0, -3, 0, "slime_block");
+                set(4, 0, -3, dir, "lapis_block");
+                set(3, 1, -3, 0, "redstone_block");
+            });
+            step(8, () -> {
+                check("slime takes along z and x while going" + way, has(pos(3, 0, 1, 2 * dir), "slime") && has(pos(3, 0, 2, 2 * dir), "iron") && has(pos(4, 0, 1, 2 * dir), "emerald"),
+                        both(pos(3, 0, 2, 2 * dir)) + ", " + both(pos(4, 0, 1, 2 * dir)));
+                check("slime takes along" + way + " while going x", has(pos(5, 0, -3, dir), "lapis"), both(pos(5, 0, -3, dir)));
+            });
+            // dust, repeater, dust, lamp; the wrong way round nothing comes through
+            step(1, () -> {
+                clear();
+                stand(0, 40, 90);
+                for (int k = 0; k < 2; k++) {
+                    int dx = k == 0 ? -2 : 2;
+                    set(dx, 0, 1, -3 * dir, "lever[face=floor,facing=east]");
+                    set(dx, 0, 1, -2 * dir, "redstone_wire");
+                    set(dx, 0, 1, -dir, "redstone_wire");
+                    set(dx, 0, 1, 0, "repeater[delay=4,along_w=1,facing=" + (k == 0 ? back : f) + "]");
+                    set(dx, 0, 1, dir, "redstone_wire");
+                    set(dx, 0, 1, 2 * dir, "redstone_wire");
+                    set(dx, 0, 1, 3 * dir, "redstone_lamp");
+                }
+            });
+            step(6, () -> {
+                flip(-2, 0, 1, -3 * dir);
+                flip(2, 0, 1, -3 * dir);
+            });
+            step(4, () -> check("repeater waits" + way, has(pos(-2, 0, 1, -dir), "power=14") && has(pos(-2, 0, 1, 0), "powered=false"), both(pos(-2, 0, 1, -dir)) + ", " + both(pos(-2, 0, 1, 0))));
+            step(12, () -> {
+                check("repeater leads" + way, has(pos(-2, 0, 1, 0), "powered=true") && has(pos(-2, 0, 1, 2 * dir), "power=14") && has(pos(-2, 0, 1, 3 * dir), "lit=true"),
+                        both(pos(-2, 0, 1, 0)) + ", " + both(pos(-2, 0, 1, 2 * dir)) + ", " + both(pos(-2, 0, 1, 3 * dir)));
+                check("not backwards" + way, has(pos(2, 0, 1, 0), "powered=false") && has(pos(2, 0, 1, 3 * dir), "lit=false"), both(pos(2, 0, 1, 0)));
+                flip(-2, 0, 1, -3 * dir);
+            });
+            step(16, () -> check("and off again" + way, has(pos(-2, 0, 1, 3 * dir), "lit=false"), both(pos(-2, 0, 1, 3 * dir))));
+            // a comparator reads a chest through its back, a locked repeater, an observer
+            step(1, () -> {
+                clear();
+                stand(0, 40, 90);
+                set(0, 0, 2, -dir, "barrel{Items:[{Slot:0b,id:\"minecraft:stone\",count:64},{Slot:1b,id:\"minecraft:stone\",count:64}]}");
+                set(0, 0, 2, 0, "comparator[along_w=1,facing=" + back + "]");
+                set(0, 0, 2, dir, "redstone_wire");
+                set(3, 0, 2, 0, "observer[along_w=1,facing=" + f + "]");
+                set(3, 0, 2, -dir, "copper_bulb"); // turned over by one pulse, however short
+                set(-3, 0, 2, 0, "dispenser[along_w=1,facing=" + f + "]{Items:[{Slot:0b,id:\"minecraft:arrow\",count:3}]}");
+                set(-3, 0, -2, 0, "hopper[along_w=1,facing=" + f + "]{Items:[{Slot:0b,id:\"minecraft:dirt\",count:3}]}");
+                set(-3, 0, -2, dir, "barrel");
+                set(3, 0, -2, 0, "stone");
+                set(3, 0, -2, dir, "lever[along_w=1,face=wall,facing=" + f + "]");
+                set(4, 0, -2, 0, "redstone_lamp");
+                set(2, 1, -2, 0, "stone");
+                set(2, 1, -2, dir, "redstone_wall_torch[along_w=1,facing=" + f + "]");
+                set(1, 1, -2, 0, "stone");
+                set(1, 1, -2, dir, "wall_torch[along_w=1,facing=" + f + "]");
+            });
+            step(10, () -> {
+                check("comparator reads" + way, has(pos(0, 0, 2, dir), "power=2"), both(pos(0, 0, 2, 0)) + ", " + both(pos(0, 0, 2, dir)));
+                check("observer pulses once when placed by command, as in vanilla" + way, has(pos(3, 0, 2, -dir), "lit=true"), both(pos(3, 0, 2, -dir)));
+                set(3, 0, 2, dir, "stone");
+            });
+            step(10, () -> check("observer sees" + way, has(pos(3, 0, 2, -dir), "lit=false") && has(pos(3, 0, 2, 0), "powered=false"), both(pos(3, 0, 2, 0)) + ", " + both(pos(3, 0, 2, -dir))));
+            step(1, () -> {
+                set(-3, 1, 2, 0, "redstone_block");
+                flip(3, 0, -2, dir);
+            });
+            step(6, () -> {
+                var a = one(net.minecraft.world.entity.EntityTypes.ARROW);
+                double aw = a == null ? 0 : (dev.tetraform.world.W4.get(a) - w - 0.5) * dir;
+                check("dispenser shoots" + way, a != null && aw > 1 && Math.abs(a.getZ() - z - 2.5) < 0.6, a == null ? "no arrow" : a.position() + " w " + dev.tetraform.world.W4.get(a));
+                check("lever on the" + way + " side lights the lamp", has(pos(4, 0, -2, 0), "lit=true"), both(pos(3, 0, -2, dir)) + ", " + both(pos(4, 0, -2, 0)));
+                check("torches hold on" + way, has(pos(2, 1, -2, dir), "redstone_wall_torch") && has(pos(1, 1, -2, dir), "wall_torch"), both(pos(2, 1, -2, dir)));
+                cmd("kill @e[type=arrow]");
+            });
+            step(26, () -> {
+                var c = world().vanillaBlockEntity(pos(-3, 0, -2, dir));
+                check("hopper fills" + way, c instanceof net.minecraft.world.Container k && k.countItem(net.minecraft.world.item.Items.DIRT) == 3, c instanceof net.minecraft.world.Container k ? k.countItem(net.minecraft.world.item.Items.DIRT) : c);
+                set(3, 0, -2, 0, "air");
+                set(1, 1, -2, 0, "air");
+            });
+            step(9, () -> check("falls off with its wall" + way, has(pos(3, 0, -2, dir), "air") && has(pos(1, 1, -2, dir), "air") && has(pos(2, 1, -2, dir), "torch"), both(pos(3, 0, -2, dir)) + ", " + both(pos(1, 1, -2, dir))));
+            // pushing bodies: a pig, and the player in three views
+            for (int zw : new int[]{0, 90, 45}) {
+                step(1, () -> {
+                    clear();
+                    cmd("tp @s " + (x + 0.5) + " " + Y + " " + (z + 0.5) + " " + (w + 0.5) + " 0 40 " + zw);
+                    set(0, 0, 0, -dir, "piston[along_w=1,facing=" + f + "]");
+                    set(-4, 0, 0, -dir, "piston[along_w=1,facing=" + f + "]");
+                    cmd("summon pig " + (x - 3.5) + " " + Y + " " + (z + 0.5) + " " + (w + 0.5) + " {NoAI:1b}");
+                });
+                step(12, () -> {
+                    set(0, 1, 0, -dir, "redstone_block");
+                    set(-4, 1, 0, -dir, "redstone_block");
+                });
+                step(10, () -> {
+                    double at = (ClientState4.pos.w() - w - 0.5) * dir, sat = (ServerWorld4.state(sp()).pos.w() - w - 0.5) * dir;
+                    check("pushed" + way + " seen at " + zw, Math.abs(at - 0.51 - 0.3 * Math.abs(Math.sin(Math.toRadians(zw)))) < 0.03 && Math.abs(at - sat) < 0.05 && Math.abs(ClientState4.pos.z() - z - 0.5) < 0.05, ClientState4.pos + " server " + ServerWorld4.state(sp()).pos);
+                    var pig = one(net.minecraft.world.entity.EntityTypes.PIG);
+                    double pw = pig == null ? 0 : (dev.tetraform.world.W4.get(pig) - w - 0.5) * dir;
+                    if (zw == 0) check("pig pushed" + way, pw > 0.9 && pw < 1.3, pig == null ? "no pig" : pig.position() + " w " + dev.tetraform.world.W4.get(pig));
+                    cmd("kill @e[type=pig]");
+                });
+            }
+            // and by one pushing along z while looking along W
+            step(1, () -> {
+                clear();
+                stand(0, 40, 90);
+                set(0, 0, -dir, 0, "piston[facing=" + f + "]");
+            });
+            step(12, () -> set(0, 1, -dir, 0, "redstone_block"));
+            step(10, () -> {
+                double at = (ClientState4.pos.z() - z - 0.5) * dir;
+                check("pushed along z looking along W", Math.abs(at - 0.51) < 0.03, ClientState4.pos);
+            });
+        }
+        step(2, DevPlayTest::clear);
     }
 
     /** Turning at the brink of an End island must not push you off; meanwhile a waiting tick goes through unload, save and load. */
@@ -692,6 +931,8 @@ final class DevPlayTest {
             step(1, () -> cmd("difficulty normal"));
             step(1200, () -> DevSelfTest.log("mobs " + java.util.stream.StreamSupport.stream(sp().level().getAllEntities().spliterator(), false).filter(e -> e instanceof net.minecraft.world.entity.Mob).count()));
         } else if (mode.equals("play-edge")) edge();
+        else if (mode.equals("play-creeper")) creeper();
+        else if (mode.equals("play-w")) alongW();
         else if (mode.equals("play-world")) world(false);
         else if (mode.equals("play-body")) world(true);
         else {
