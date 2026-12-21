@@ -153,6 +153,7 @@ public final class TerrainGenerator4 {
             int soil = underwater && h < SEA_LEVEL - 6 ? ID_GRAVEL : ID_SAND;
             int under = beach || underwater ? soil : ID_DIRT, surface = beach || underwater ? soil : snowy ? ID_SNOW : ID_GRASS;
             int planes = -1;
+            boolean dirtBelow = false;
             for (int y = 0; y <= top; y++) {
                 if (uniform && y >= 16 && y < 32) {
                     int ore = ore(x, y, z, w);
@@ -179,13 +180,19 @@ public final class TerrainGenerator4 {
                     float lo = plane[iy], hi = plane[iy + 1], v = lo + (hi - lo) * (dy / (float) CG);
                     // right at the threshold, rounding could go the other way: ask the original formula
                     if (Math.abs(v - 0.085f) < 1.0E-5f) v = caveValue(caveGrid, lx, y, lz, lw);
-                    if (v < 0.085) continue;
+                    if (v < 0.085) {
+                        // grass creeps from the surface onto the dirt floor of a cave this shallow: start with it grown
+                        if (dirtBelow && surface == ID_GRASS) buf.set(lx, y - 1, lz, lw, ID_GRASS);
+                        dirtBelow = false;
+                        continue;
+                    }
                 }
                 if (s == ID_STONE || s == ID_DEEPSLATE) {
                     int ore = ore(x, y, z, w);
                     if (ore != 0) s = ore;
                 }
                 buf.set(lx, y, lz, lw, s);
+                dirtBelow = s == ID_DIRT;
             }
             // vegetation
             if (surface == ID_GRASS) {
@@ -284,6 +291,7 @@ public final class TerrainGenerator4 {
 
     private void placeTree(GenBuffer4 col, int lx, int y, int lz, int lw, int x, int z, int w) {
         int height = 4 + (int) (rand(x, y + 1, z, w) * 3);
+        col.set(lx, y - 1, lz, lw, ID_DIRT); // like vanilla's trees: grass under a trunk would only die
         for (int i = 0; i < height; i++) col.set(lx, y + i, lz, lw, ID_LOG);
         int cy = y + height - 1;
         // 4D hyperspherical canopy: radius 2 in x, z, w and y.

@@ -50,4 +50,20 @@ public abstract class LocalPlayerSendPositionMixin {
     private void tetraform$commandBlock(CallbackInfo ci) {
         if (ClientState4.active) ci.cancel();
     }
+
+    /** Turning the view can put a block where you stand; vanilla then nudges you out of it, but not over an edge. */
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "moveTowardsClosestSpace")
+    private void tetraform$nudge(double x, double z, com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        LocalPlayer self = (LocalPlayer) (Object) this;
+        var was = self.getDeltaMovement();
+        original.call(x, z);
+        if (!ClientState4.active || !self.onGround()) return;
+        var now = self.getDeltaMovement();
+        double dx = Math.signum(now.x - was.x), dz = Math.signum(now.z - was.z);
+        if (dx == 0 && dz == 0) return;
+        double half = self.getBbWidth() / 2;
+        // the middle of the body after the nudge has to have something under it, no deeper than a step down
+        var under = new net.minecraft.world.phys.AABB(self.getX() - 0.05, self.getY() - 1.1, self.getZ() - 0.05, self.getX() + 0.05, self.getY() - 0.01, self.getZ() + 0.05).move(dx * half, 0, dz * half);
+        if (ClientState4.view().free(under)) self.setDeltaMovement(was);
+    }
 }

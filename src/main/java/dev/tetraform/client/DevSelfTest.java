@@ -415,6 +415,7 @@ public final class DevSelfTest {
         swimOut("straight", () -> cmd("tp @s " + (x + 5.5) + " " + (py - 1.6) + " " + (z + 0.5) + " " + (w + 0.5) + " 90 0 0"), py, 0);
         swimOut("turned", () -> cmd("tp @s " + (x + 5.5) + " " + (py - 1.6) + " " + (z + 0.5) + " " + (w + 0.5) + " 0 0 90"), py, 1);
         step(20, () -> log("MARK done"));
+        step(20, () -> mc().stop());
     }
 
     private static void swimOut(String name, Runnable start, int py, int axis) {
@@ -828,6 +829,17 @@ public final class DevSelfTest {
     }
 
     private static void build() {
+        // an earlier run may have left the player dead or in another dimension
+        step(0, () -> {
+            if (!mc().player.isAlive()) mc().player.respawn();
+        });
+        step(20, () -> serverHere((l, sp) -> {
+            sp.setRespawnPosition(null, false);
+            if (l.dimension() == net.minecraft.world.level.Level.OVERWORLD) return;
+            var home = dev.tetraform.world.ServerWorld4.get(l.getServer().overworld());
+            home.teleport(sp, home.findSurface(0.5, 0.5, 0.5), null);
+        }));
+        step(100, () -> log("starting in " + mc().level.dimension().identifier()));
         if (System.getProperty("tetraform.selftest.mode", "").startsWith("play")) {
             DevPlayTest.addSteps();
             return;
